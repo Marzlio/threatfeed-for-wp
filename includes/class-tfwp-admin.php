@@ -119,6 +119,16 @@ class TFWP_Admin {
 				$screen = self::MENU_SLUG;
 				break;
 
+			case 'report_now':
+				self::store_result( self::handle_report_now() );
+				$screen = self::MENU_SLUG;
+				break;
+
+			case 'report_flush':
+				self::store_result( self::handle_report_flush() );
+				$screen = self::MENU_SLUG;
+				break;
+
 			case 'clear_log':
 				TFWP_Failsafe::clear_log();
 				self::store_result( self::result( 'success', 'The decision log has been cleared.' ) );
@@ -407,16 +417,19 @@ class TFWP_Admin {
 			return array( 'notices' => array( self::notice( 'error', sprintf( 'Could not ban %s.', $ip ) ) ) );
 		}
 
-		TFWP_Reporter::queue(
-			$ip,
-			'other',
-			$reason,
-			array(
-				'jail' => TFWP_Jail_Manager::MANUAL_JAIL,
-				'days' => $days,
-				'mode' => TFWP_Settings::mode(),
-			)
-		);
+		$already_queued = ! empty( $_POST['tfwp_queued'] ); // phpcs:ignore WordPress.Security.NonceVerification.Missing
+		if ( ! $already_queued ) {
+			TFWP_Reporter::queue(
+				$ip,
+				'other',
+				$reason,
+				array(
+					'jail' => TFWP_Jail_Manager::MANUAL_JAIL,
+					'days' => $days,
+					'mode' => TFWP_Settings::mode(),
+				)
+			);
+		}
 
 		return array(
 			'notices' => array(
@@ -448,6 +461,57 @@ class TFWP_Admin {
 					: self::notice( 'warning', sprintf( 'No ban row existed for %s; its recorded hits and strikes were cleared anyway.', $ip ) ),
 			),
 		);
+	}
+
+	private static function handle_report_now() {
+		$id = isset( $_POST['tfwp_id'] ) ? absint( $_POST['tfwp_id'] ) : 0; // phpcs:ignore WordPress.Security.NonceVerification.Missing
+
+		if ( $id <= 0 ) {
+			return array( 'notices' => array( self::notice( 'error', 'That report is missing.' ) ) );
+		}
+
+		return self::flush_result_notices( TFWP_Reporter::flush( 1, array( $id ) ), true );
+	}
+
+	private static function handle_report_flush() {
+		return self::flush_result_notices( TFWP_Reporter::flush(), false );
+	}
+
+	/**
+	 * @param array $result TFWP_Reporter::flush() payload.
+	 * @param bool  $single True when one queue row was requested.
+	 * @return array
+	 */
+	private static function flush_result_notices( array $result, $single ) {
+		if ( '' !== (string) $result['error'] && (int) $result['sent'] === 0 && (int) $result['failed'] === 0 && (int) $result['skipped'] === 0 ) {
+			return array( 'notices' => array( self::notice( 'error', (string) $result['error'] ) ) );
+		}
+
+		if ( $single && (int) $result['sent'] === 0 && (int) $result['skipped'] === 0 && (int) $result['failed'] === 0 ) {
+			return array( 'notices' => array( self::notice( 'warning', 'That report is no longer queued.' ) ) );
+		}
+
+		$parts = array();
+		if ( (int) $result['sent'] > 0 ) {
+			$parts[] = sprintf( '%s sent.', number_format_i18n( (int) $result['sent'] ) );
+		}
+		if ( (int) $result['rejected'] > 0 ) {
+			$parts[] = sprintf( '%s rejected upstream.', number_format_i18n( (int) $result['rejected'] ) );
+		}
+		if ( (int) $result['skipped'] > 0 ) {
+			$parts[] = sprintf( '%s skipped (allowlisted or private).', number_format_i18n( (int) $result['skipped'] ) );
+		}
+		if ( (int) $result['failed'] > 0 ) {
+			$parts[] = sprintf( '%s failed%s.', number_format_i18n( (int) $result['failed'] ), '' !== (string) $result['error'] ? ': ' . $result['error'] : '' );
+		}
+		if ( (int) $result['dropped'] > 0 ) {
+			$parts[] = sprintf( '%s dropped after too many failures.', number_format_i18n( (int) $result['dropped'] ) );
+		}
+
+		$message = empty( $parts ) ? 'Nothing was sent.' : implode( ' ', $parts );
+		$level   = ( (int) $result['failed'] > 0 ) ? 'error' : ( ( (int) $result['rejected'] > 0 || (int) $result['skipped'] > 0 ) ? 'warning' : 'success' );
+
+		return array( 'notices' => array( self::notice( $level, $message ) ) );
 	}
 
 	/* ------------------------------------------------------------- verdicts */
@@ -861,17 +925,57 @@ class TFWP_Admin {
 			return;
 		}
 
-		echo '<table class="widefat striped"><thead><tr><th>Address</th><th>Category</th><th>Reason</th><th>Queued</th><th>Attempts</th></tr></thead><tbody>';
+		echo '<form method="post" action="' . esc_url( self::page_url( self::MENU_SLUG ) ) . '" style="margin:0.5em 0">';
+		wp_nonce_field( self::NONCE . '_report_flush' );
+		echo '<input type="hidden" name="tfwp_action" value="report_flush" />';
+		submit_button( 'Send queued now', 'secondary', 'submit', false );
+		echo ' <span class="description">Does not wait for cron.</span>';
+		echo '</form>';
+
+		echo '<table class="widefat striped"><thead><tr><th>Address</th><th>Category</th><th>Reason</th><th>Queued</th><th>Attempts</th><th></th></tr></thead><tbody>';
 		foreach ( $pending as $row ) {
+			$ip     = (string) $row['ip_text'];
+			$banned = (bool) TFWP_Store::local_ban( $ip );
+
 			echo '<tr>';
-			echo '<td><code>' . esc_html( (string) $row['ip_text'] ) . '</code></td>';
+			echo '<td><code>' . esc_html( $ip ) . '</code></td>';
 			echo '<td>' . esc_html( (string) $row['category'] ) . '</td>';
 			echo '<td>' . esc_html( (string) $row['reason'] ) . '</td>';
 			echo '<td>' . esc_html( self::when( (int) $row['created_at'] ) ) . '</td>';
 			echo '<td>' . esc_html( number_format_i18n( (int) $row['attempts'] ) ) . '</td>';
+			echo '<td style="white-space:nowrap">';
+
+			echo '<form method="post" action="' . esc_url( self::page_url( self::MENU_SLUG ) ) . '" style="display:inline">';
+			wp_nonce_field( self::NONCE . '_report_now' );
+			echo '<input type="hidden" name="tfwp_action" value="report_now" />';
+			echo '<input type="hidden" name="tfwp_id" value="' . esc_attr( (string) (int) $row['id'] ) . '" />';
+			submit_button( 'Report', 'small', 'submit', false );
+			echo '</form> ';
+
+			if ( $banned ) {
+				echo '<form method="post" action="' . esc_url( self::page_url( self::MENU_SLUG ) ) . '" style="display:inline">';
+				wp_nonce_field( self::NONCE . '_unban' );
+				echo '<input type="hidden" name="tfwp_action" value="unban" />';
+				echo '<input type="hidden" name="tfwp_ip" value="' . esc_attr( $ip ) . '" />';
+				submit_button( 'Unblock', 'small', 'submit', false );
+				echo '</form>';
+			} else {
+				echo '<form method="post" action="' . esc_url( self::page_url( self::MENU_SLUG ) ) . '" style="display:inline">';
+				wp_nonce_field( self::NONCE . '_ban' );
+				echo '<input type="hidden" name="tfwp_action" value="ban" />';
+				echo '<input type="hidden" name="tfwp_ip" value="' . esc_attr( $ip ) . '" />';
+				echo '<input type="hidden" name="tfwp_days" value="7" />';
+				echo '<input type="hidden" name="tfwp_queued" value="1" />';
+				echo '<input type="hidden" name="tfwp_reason" value="' . esc_attr( (string) $row['reason'] ) . '" />';
+				submit_button( 'Block', 'small', 'submit', false );
+				echo '</form>';
+			}
+
+			echo '</td>';
 			echo '</tr>';
 		}
 		echo '</tbody></table>';
+		echo '<p class="description">Report sends that row upstream immediately. Block writes a local 403 even in monitor mode. Unblock lifts that ban; the queued report is left alone until you Report or cron flushes it.</p>';
 	}
 
 	private static function section_export() {

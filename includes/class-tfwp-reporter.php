@@ -182,11 +182,15 @@ class TFWP_Reporter {
 	/**
 	 * Send one batch. Runs on the tfwp_report_flush cron hook.
 	 *
-	 * @param int $limit Values in this batch, capped at MAX_BATCH.
+	 * @param int   $limit Values in this batch, capped at MAX_BATCH.
+	 * @param int[] $ids   Optional queue row ids. When set, only those rows are
+	 *                     sent (still capped at MAX_BATCH). Used by the status
+	 *                     screen Report button so an admin can flush one address
+	 *                     without waiting for cron.
 	 *
 	 * @return array {sent, rejected, skipped, failed, dropped, error}
 	 */
-	public static function flush( $limit = self::MAX_BATCH ) {
+	public static function flush( $limit = self::MAX_BATCH, array $ids = array() ) {
 		global $wpdb;
 
 		$result = array(
@@ -212,18 +216,34 @@ class TFWP_Reporter {
 
 		$table = TFWP_Install::table( 'report_queue' );
 		$limit = max( 1, min( self::MAX_BATCH, (int) $limit ) );
+		$ids   = array_values( array_unique( array_filter( array_map( 'absint', $ids ) ) ) );
 
-		// Oldest first, so a busy site cannot starve the reports it queued first.
-		// phpcs:ignore WordPress.DB.DirectDatabaseQuery -- custom table.
-		$rows = $wpdb->get_results(
-			$wpdb->prepare(
-				// phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- table name.
-				"SELECT id, ip_text, category, reason, evidence, attempts
-				 FROM {$table} ORDER BY created_at ASC, id ASC LIMIT %d",
-				$limit
-			),
-			ARRAY_A
-		);
+		if ( ! empty( $ids ) ) {
+			$ids          = array_slice( $ids, 0, $limit );
+			$placeholders = implode( ',', array_fill( 0, count( $ids ), '%d' ) );
+			// phpcs:ignore WordPress.DB.DirectDatabaseQuery -- custom table.
+			$rows = $wpdb->get_results(
+				$wpdb->prepare(
+					// phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- placeholders are generated, values are prepared.
+					"SELECT id, ip_text, category, reason, evidence, attempts
+					 FROM {$table} WHERE id IN ({$placeholders}) ORDER BY created_at ASC, id ASC",
+					$ids
+				),
+				ARRAY_A
+			);
+		} else {
+			// Oldest first, so a busy site cannot starve the reports it queued first.
+			// phpcs:ignore WordPress.DB.DirectDatabaseQuery -- custom table.
+			$rows = $wpdb->get_results(
+				$wpdb->prepare(
+					// phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- table name.
+					"SELECT id, ip_text, category, reason, evidence, attempts
+					 FROM {$table} ORDER BY created_at ASC, id ASC LIMIT %d",
+					$limit
+				),
+				ARRAY_A
+			);
+		}
 
 		if ( empty( $rows ) ) {
 			return $result;
@@ -238,7 +258,10 @@ class TFWP_Reporter {
 
 			// The allowlist can have changed since the row was queued, and an
 			// address the owner has since vouched for must not be nominated.
-			if ( ! TFWP_IP::is_public( $ip ) || TFWP_Failsafe::is_allowlisted( $ip ) ) {
+			// IP ranges only: is_allowlisted() is also true for any manage_options
+			// caller, which would make every Report click from the admin screen
+			// drop the row without sending it.
+			if ( ! TFWP_IP::is_public( $ip ) || TFWP_IP::in_ranges( $ip, TFWP_Settings::allowlist() ) ) {
 				$unsendable[] = (int) $row['id'];
 				continue;
 			}

@@ -502,7 +502,8 @@ wp tfwp disable | wp tfwp enable                    Create or remove the kill-sw
 ```
 
 `--format` accepts `table`, `json`, `csv` and `yaml`. `sync`, `report-flush` and
-`export` exit non-zero on failure, so cron will tell you.
+`export` exit non-zero on failure, so cron will tell you. The status screen
+Reporting table can send, block or unblock a queued address without WP-CLI.
 
 ## Admin screens
 

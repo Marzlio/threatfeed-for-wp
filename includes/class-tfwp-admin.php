@@ -129,6 +129,11 @@ class TFWP_Admin {
 				$screen = self::MENU_SLUG;
 				break;
 
+			case 'clear_report':
+				self::store_result( self::handle_clear_report() );
+				$screen = self::MENU_SLUG;
+				break;
+
 			case 'clear_log':
 				TFWP_Failsafe::clear_log();
 				self::store_result( self::result( 'success', 'The decision log has been cleared.' ) );
@@ -470,11 +475,25 @@ class TFWP_Admin {
 			return array( 'notices' => array( self::notice( 'error', 'That report is missing.' ) ) );
 		}
 
-		return self::flush_result_notices( TFWP_Reporter::flush( 1, array( $id ) ), true );
+		return self::flush_result_notices( TFWP_Reporter::flush( 1, array( $id ), true ), true );
 	}
 
 	private static function handle_report_flush() {
 		return self::flush_result_notices( TFWP_Reporter::flush(), false );
+	}
+
+	private static function handle_clear_report() {
+		$id = isset( $_POST['tfwp_id'] ) ? absint( $_POST['tfwp_id'] ) : 0; // phpcs:ignore WordPress.Security.NonceVerification.Missing
+
+		if ( $id <= 0 ) {
+			return array( 'notices' => array( self::notice( 'error', 'That report is missing.' ) ) );
+		}
+
+		if ( TFWP_Reporter::drop( $id ) ) {
+			return array( 'notices' => array( self::notice( 'success', 'Cleared that report from this site. If it was already sent, Threatfeed still has the claim until you Reject it there.' ) ) );
+		}
+
+		return array( 'notices' => array( self::notice( 'warning', 'That report is no longer on this list.' ) ) );
 	}
 
 	/**
@@ -932,24 +951,34 @@ class TFWP_Admin {
 		echo ' <span class="description">Does not wait for cron.</span>';
 		echo '</form>';
 
-		echo '<table class="widefat striped"><thead><tr><th>Address</th><th>Category</th><th>Reason</th><th>Queued</th><th>Attempts</th><th></th></tr></thead><tbody>';
+		echo '<table class="widefat striped"><thead><tr><th>Address</th><th>Category</th><th>Reason</th><th>Queued</th><th>Status</th><th></th></tr></thead><tbody>';
 		foreach ( $pending as $row ) {
 			$ip     = (string) $row['ip_text'];
 			$banned = (bool) TFWP_Store::local_ban( $ip );
+			$sent   = ! empty( $row['sent_at'] );
 
 			echo '<tr>';
 			echo '<td><code>' . esc_html( $ip ) . '</code></td>';
 			echo '<td>' . esc_html( (string) $row['category'] ) . '</td>';
 			echo '<td>' . esc_html( (string) $row['reason'] ) . '</td>';
 			echo '<td>' . esc_html( self::when( (int) $row['created_at'] ) ) . '</td>';
-			echo '<td>' . esc_html( number_format_i18n( (int) $row['attempts'] ) ) . '</td>';
+			echo '<td>' . esc_html( $sent ? 'Sent ' . self::when( (int) $row['sent_at'] ) : 'Queued' ) . '</td>';
 			echo '<td style="white-space:nowrap">';
 
+			if ( ! $sent ) {
+				echo '<form method="post" action="' . esc_url( self::page_url( self::MENU_SLUG ) ) . '" style="display:inline">';
+				wp_nonce_field( self::NONCE . '_report_now' );
+				echo '<input type="hidden" name="tfwp_action" value="report_now" />';
+				echo '<input type="hidden" name="tfwp_id" value="' . esc_attr( (string) (int) $row['id'] ) . '" />';
+				submit_button( 'Report', 'small', 'submit', false );
+				echo '</form> ';
+			}
+
 			echo '<form method="post" action="' . esc_url( self::page_url( self::MENU_SLUG ) ) . '" style="display:inline">';
-			wp_nonce_field( self::NONCE . '_report_now' );
-			echo '<input type="hidden" name="tfwp_action" value="report_now" />';
+			wp_nonce_field( self::NONCE . '_clear_report' );
+			echo '<input type="hidden" name="tfwp_action" value="clear_report" />';
 			echo '<input type="hidden" name="tfwp_id" value="' . esc_attr( (string) (int) $row['id'] ) . '" />';
-			submit_button( 'Report', 'small', 'submit', false );
+			submit_button( 'Clear', 'small', 'submit', false );
 			echo '</form> ';
 
 			if ( $banned ) {
@@ -975,7 +1004,7 @@ class TFWP_Admin {
 			echo '</tr>';
 		}
 		echo '</tbody></table>';
-		echo '<p class="description">Report sends that row upstream immediately. Block writes a local 403 even in monitor mode. Unblock lifts that ban; the queued report is left alone until you Report or cron flushes it.</p>';
+		echo '<p class="description">Report sends that row upstream and keeps it as Sent so you can still Block or Unblock. Cron still sends queued rows and then removes them. Clear drops the row on this site; if it was already Sent, Reject it on Threatfeed to delete the claim.</p>';
 	}
 
 	private static function section_export() {

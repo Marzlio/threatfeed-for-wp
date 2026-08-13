@@ -125,7 +125,8 @@ class TFWP_Reporter {
 			 ON DUPLICATE KEY UPDATE
 			   reason = VALUES(reason),
 			   evidence = VALUES(evidence),
-			   created_at = VALUES(created_at)",
+			   created_at = VALUES(created_at),
+			   sent_at = 0",
 			substr( (string) $ip, 0, 45 ),
 			$category,
 			substr( (string) $reason, 0, 255 ),
@@ -149,7 +150,7 @@ class TFWP_Reporter {
 		$table = TFWP_Install::table( 'report_queue' );
 
 		// phpcs:ignore WordPress.DB.DirectDatabaseQuery, WordPress.DB.PreparedSQL.InterpolatedNotPrepared
-		return (int) $wpdb->get_var( "SELECT COUNT(*) FROM {$table}" );
+		return (int) $wpdb->get_var( "SELECT COUNT(*) FROM {$table} WHERE sent_at = 0" );
 	}
 
 	/**
@@ -167,8 +168,8 @@ class TFWP_Reporter {
 		$rows = $wpdb->get_results(
 			$wpdb->prepare(
 				// phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- table name.
-				"SELECT id, ip_text, category, reason, created_at, attempts
-				 FROM {$table} ORDER BY created_at ASC, id ASC LIMIT %d",
+				"SELECT id, ip_text, category, reason, created_at, attempts, sent_at
+				 FROM {$table} ORDER BY (sent_at = 0) DESC, created_at ASC, id ASC LIMIT %d",
 				$limit
 			),
 			ARRAY_A
@@ -187,10 +188,12 @@ class TFWP_Reporter {
 	 *                     sent (still capped at MAX_BATCH). Used by the status
 	 *                     screen Report button so an admin can flush one address
 	 *                     without waiting for cron.
+	 * @param bool  $keep  When true, mark rows sent instead of deleting them
+	 *                     (manual Report). Cron still deletes.
 	 *
 	 * @return array {sent, rejected, skipped, failed, dropped, error}
 	 */
-	public static function flush( $limit = self::MAX_BATCH, array $ids = array() ) {
+	public static function flush( $limit = self::MAX_BATCH, array $ids = array(), $keep = false ) {
 		global $wpdb;
 
 		$result = array(
@@ -225,8 +228,8 @@ class TFWP_Reporter {
 			$rows = $wpdb->get_results(
 				$wpdb->prepare(
 					// phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- placeholders are generated, values are prepared.
-					"SELECT id, ip_text, category, reason, evidence, attempts
-					 FROM {$table} WHERE id IN ({$placeholders}) ORDER BY created_at ASC, id ASC",
+					"SELECT id, ip_text, category, reason, evidence, attempts, sent_at
+					 FROM {$table} WHERE id IN ({$placeholders}) AND sent_at = 0 ORDER BY created_at ASC, id ASC",
 					$ids
 				),
 				ARRAY_A
@@ -237,8 +240,8 @@ class TFWP_Reporter {
 			$rows = $wpdb->get_results(
 				$wpdb->prepare(
 					// phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- table name.
-					"SELECT id, ip_text, category, reason, evidence, attempts
-					 FROM {$table} ORDER BY created_at ASC, id ASC LIMIT %d",
+					"SELECT id, ip_text, category, reason, evidence, attempts, sent_at
+					 FROM {$table} WHERE sent_at = 0 ORDER BY created_at ASC, id ASC LIMIT %d",
 					$limit
 				),
 				ARRAY_A
@@ -309,9 +312,10 @@ class TFWP_Reporter {
 			return $result;
 		}
 
-		// Rows are only removed once the API has taken responsibility for them, so
-		// a timeout costs a duplicate report rather than a lost one.
-		$result['sent']     = self::delete( $ids );
+		// Rows are only removed (or marked sent) once the API has taken
+		// responsibility for them, so a timeout costs a duplicate report rather
+		// than a lost one.
+		$result['sent']     = $keep ? self::mark_sent( $ids ) : self::delete( $ids );
 		$result['rejected'] = isset( $response['rejected'] ) ? (int) $response['rejected'] : 0;
 
 		self::save_state(
@@ -440,6 +444,43 @@ class TFWP_Reporter {
 				$ids
 			)
 		);
+	}
+
+	/**
+	 * Keep a successfully sent row on the status screen.
+	 *
+	 * @param int[] $ids
+	 * @return int
+	 */
+	private static function mark_sent( array $ids ) {
+		global $wpdb;
+
+		$ids = array_values( array_filter( array_map( 'absint', $ids ) ) );
+		if ( empty( $ids ) ) {
+			return 0;
+		}
+
+		$table        = TFWP_Install::table( 'report_queue' );
+		$placeholders = implode( ',', array_fill( 0, count( $ids ), '%d' ) );
+
+		// phpcs:ignore WordPress.DB.DirectDatabaseQuery -- custom table.
+		return (int) $wpdb->query(
+			$wpdb->prepare(
+				// phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- placeholders are generated, values are prepared.
+				"UPDATE {$table} SET sent_at = %d WHERE id IN ({$placeholders}) AND sent_at = 0",
+				array_merge( array( time() ), $ids )
+			)
+		);
+	}
+
+	/**
+	 * Drop a queue row without sending it.
+	 *
+	 * @param int $id
+	 * @return bool
+	 */
+	public static function drop( $id ) {
+		return self::delete( array( (int) $id ) ) > 0;
 	}
 
 	/**

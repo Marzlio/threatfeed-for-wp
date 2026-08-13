@@ -14,7 +14,7 @@ if ( ! defined( 'ABSPATH' ) ) {
 class TFWP_Install {
 
 	const DB_VERSION_OPTION = 'tfwp_db_version';
-	const DB_VERSION        = 1;
+	const DB_VERSION        = 2;
 
 	/**
 	 * Cron hooks, with the schedule each one runs on.
@@ -233,6 +233,7 @@ class TFWP_Install {
 			evidence text NULL,
 			created_at int(10) unsigned NOT NULL,
 			attempts smallint(5) unsigned NOT NULL DEFAULT 0,
+			sent_at int(10) unsigned NOT NULL DEFAULT 0,
 			PRIMARY KEY  (id),
 			UNIQUE KEY ip_cat (ip_text, category),
 			KEY created (created_at)

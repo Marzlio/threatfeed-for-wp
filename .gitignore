@@ -1,0 +1,15 @@
+# Local secrets and throwaway credentials
+.env
+.env.*
+!.env.example
+
+# Private integration harness — never publish
+.devtest/
+
+# OS / editor noise
+.DS_Store
+Thumbs.db
+*.swp
+*~
+.idea/
+.vscode/

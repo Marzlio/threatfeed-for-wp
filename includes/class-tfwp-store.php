@@ -1,0 +1,258 @@
+<?php
+/**
+ * The local blocklist and ban table.
+ *
+ * Reads here sit on the request path, so everything is one indexed query and
+ * nothing throws: a database problem has to look like "no opinion", not like a
+ * blocked visitor or a fatal error.
+ *
+ * Addresses are passed to MySQL as hex through UNHEX() rather than as raw bytes
+ * in a prepared string. VARBINARY values contain NUL and arbitrary high bytes,
+ * and pushing those through a utf8mb4 connection is the kind of detail that
+ * works on one host and silently mismatches on the next. Hex is unambiguous.
+ */
+
+if ( ! defined( 'ABSPATH' ) ) {
+	exit;
+}
+
+class TFWP_Store {
+
+	const COUNT_CACHE = 'tfwp_blocklist_count';
+
+	/** @var array<string,bool> */
+	private static $blocked = array();
+
+	/**
+	 * Is this address inside any listed range?
+	 *
+	 * One range query answers both single addresses and CIDRs because the import
+	 * expands everything into start/end bounds.
+	 *
+	 * @param string $ip
+	 * @return bool
+	 */
+	public static function is_blocked( $ip ) {
+		global $wpdb;
+
+		$bin = TFWP_IP::to_binary( $ip );
+		if ( false === $bin ) {
+			return false;
+		}
+
+		if ( isset( self::$blocked[ $ip ] ) ) {
+			return self::$blocked[ $ip ];
+		}
+
+		$table = TFWP_Install::table( 'blocklist' );
+		$hex   = bin2hex( $bin );
+
+		$suppress = $wpdb->suppress_errors( true );
+		$hit      = $wpdb->get_var(
+			$wpdb->prepare(
+				"SELECT 1 FROM {$table} WHERE ip_start <= UNHEX(%s) AND ip_end >= UNHEX(%s) LIMIT 1", // phpcs:ignore WordPress.DB.PreparedSQL
+				$hex,
+				$hex
+			)
+		); // phpcs:ignore WordPress.DB.DirectDatabaseQuery
+		$wpdb->suppress_errors( $suppress );
+
+		self::$blocked[ $ip ] = ( null !== $hit );
+		return self::$blocked[ $ip ];
+	}
+
+	/**
+	 * The live local ban for this address, if any.
+	 *
+	 * The firewall reads the table directly instead of asking the jail manager,
+	 * so the must-use loader can enforce bans without loading any jail code.
+	 *
+	 * @param string $ip
+	 * @return array|null
+	 */
+	public static function local_ban( $ip ) {
+		global $wpdb;
+
+		$bin = TFWP_IP::to_binary( $ip );
+		if ( false === $bin ) {
+			return null;
+		}
+
+		$table = TFWP_Install::table( 'bans' );
+
+		$suppress = $wpdb->suppress_errors( true );
+		$row      = $wpdb->get_row(
+			$wpdb->prepare(
+				"SELECT id, ip_text, jail, reason, strikes, created_at, expires_at
+				 FROM {$table}
+				 WHERE ip = UNHEX(%s) AND expires_at > %d
+				 LIMIT 1", // phpcs:ignore WordPress.DB.PreparedSQL
+				bin2hex( $bin ),
+				time()
+			),
+			ARRAY_A
+		); // phpcs:ignore WordPress.DB.DirectDatabaseQuery
+		$wpdb->suppress_errors( $suppress );
+
+		return is_array( $row ) ? $row : null;
+	}
+
+	/**
+	 * How many ranges are in the live blocklist.
+	 *
+	 * Cached for a few minutes: COUNT(*) over 400k InnoDB rows is an index scan,
+	 * and the only caller is a status screen.
+	 *
+	 * @param bool $fresh Skip the cache.
+	 * @return int
+	 */
+	public static function count( $fresh = false ) {
+		if ( ! $fresh ) {
+			$cached = get_transient( self::COUNT_CACHE );
+			if ( false !== $cached ) {
+				return (int) $cached;
+			}
+		}
+
+		$count = self::table_count( 'blocklist' );
+		set_transient( self::COUNT_CACHE, $count, 5 * MINUTE_IN_SECONDS );
+
+		return $count;
+	}
+
+	public static function flush_count() {
+		delete_transient( self::COUNT_CACHE );
+	}
+
+	/**
+	 * Row count of one of our tables, 0 if it is missing.
+	 *
+	 * @param string $short
+	 * @return int
+	 */
+	public static function table_count( $short ) {
+		global $wpdb;
+
+		$table = TFWP_Install::table( $short );
+		if ( '' === $table ) {
+			return 0;
+		}
+
+		$suppress = $wpdb->suppress_errors( true );
+		$count    = $wpdb->get_var( "SELECT COUNT(*) FROM {$table}" ); // phpcs:ignore WordPress.DB
+		$wpdb->suppress_errors( $suppress );
+
+		return ( null === $count ) ? 0 : (int) $count;
+	}
+
+	/* ----------------------------------------------------------------- import */
+
+	/**
+	 * Empty staging table with the live table's exact definition.
+	 *
+	 * CREATE TABLE ... LIKE rather than a second CREATE statement, so the two can
+	 * never drift: the staging table becomes the live table by rename, and a
+	 * missing index would turn every request into a full scan.
+	 *
+	 * @return bool
+	 */
+	public static function prepare_import() {
+		global $wpdb;
+
+		if ( ! TFWP_Install::table_exists( 'blocklist' ) ) {
+			TFWP_Install::create_tables();
+		}
+
+		$live   = TFWP_Install::table( 'blocklist' );
+		$import = TFWP_Install::table( 'blocklist_import' );
+
+		$wpdb->query( "DROP TABLE IF EXISTS {$import}" ); // phpcs:ignore WordPress.DB
+
+		$created = $wpdb->query( "CREATE TABLE {$import} LIKE {$live}" ); // phpcs:ignore WordPress.DB
+
+		return false !== $created;
+	}
+
+	/**
+	 * Insert a batch of ranges into the staging table.
+	 *
+	 * One multi-row INSERT per batch: 400k single-row inserts would take minutes
+	 * of round trips, and the WordPress insert helper cannot express UNHEX().
+	 *
+	 * @param array $rows Each entry a two-element array of 16-byte bounds.
+	 * @return int Rows inserted.
+	 */
+	public static function insert_import_batch( array $rows ) {
+		global $wpdb;
+
+		if ( empty( $rows ) ) {
+			return 0;
+		}
+
+		$import = TFWP_Install::table( 'blocklist_import' );
+
+		$values = array();
+		$args   = array();
+
+		foreach ( $rows as $row ) {
+			if ( ! is_array( $row ) || 2 !== count( $row ) ) {
+				continue;
+			}
+			$values[] = '(UNHEX(%s),UNHEX(%s))';
+			$args[]   = bin2hex( $row[0] );
+			$args[]   = bin2hex( $row[1] );
+		}
+
+		if ( empty( $values ) ) {
+			return 0;
+		}
+
+		$sql = "INSERT INTO {$import} (ip_start, ip_end) VALUES " . implode( ',', $values );
+
+		$result = $wpdb->query( $wpdb->prepare( $sql, $args ) ); // phpcs:ignore WordPress.DB
+
+		return ( false === $result ) ? 0 : count( $values );
+	}
+
+	/**
+	 * Replace the live blocklist with the staged one.
+	 *
+	 * Both renames are in a single statement because MySQL performs a multi-table
+	 * RENAME atomically: there is no instant where the live table name is
+	 * missing, so a request arriving mid-swap still gets an answer.
+	 *
+	 * @return bool
+	 */
+	public static function swap_import() {
+		global $wpdb;
+
+		$live   = TFWP_Install::table( 'blocklist' );
+		$import = TFWP_Install::table( 'blocklist_import' );
+		$old    = $live . '_old';
+
+		$wpdb->query( "DROP TABLE IF EXISTS {$old}" ); // phpcs:ignore WordPress.DB
+
+		$renamed = $wpdb->query( "RENAME TABLE {$live} TO {$old}, {$import} TO {$live}" ); // phpcs:ignore WordPress.DB
+		if ( false === $renamed ) {
+			return false;
+		}
+
+		$wpdb->query( "DROP TABLE IF EXISTS {$old}" ); // phpcs:ignore WordPress.DB
+
+		self::flush_count();
+		self::$blocked = array();
+
+		return true;
+	}
+
+	/**
+	 * Throw away a staged import that will not be used.
+	 */
+	public static function discard_import() {
+		global $wpdb;
+
+		$import = TFWP_Install::table( 'blocklist_import' );
+
+		$wpdb->query( "DROP TABLE IF EXISTS {$import}" ); // phpcs:ignore WordPress.DB
+	}
+}

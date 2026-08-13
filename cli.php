@@ -1,0 +1,900 @@
+<?php
+/**
+ * WP-CLI commands.
+ *
+ * These are the operational interface rather than a convenience. WP-Cron only
+ * runs when somebody visits the site, so on a quiet site the hourly sync can be
+ * a day late and the report flush may never happen at all: the supported
+ * arrangement is a real cron entry driving `wp tfwp sync` and `wp cron event run
+ * --due-now`, which is what the README documents.
+ *
+ * Every command that changes something says what it changed, and every failure
+ * exits non-zero so cron mails it to somebody.
+ */
+
+if ( ! defined( 'ABSPATH' ) ) {
+	exit;
+}
+
+if ( ! defined( 'WP_CLI' ) || ! WP_CLI ) {
+	return;
+}
+
+/**
+ * Manage the Threatfeed firewall: sync the blocklist, inspect state, test
+ * addresses and lift bans.
+ */
+class TFWP_CLI {
+
+	/**
+	 * Downloads the blocklist feed and rebuilds the local table.
+	 *
+	 * Without --force the stored ETag is sent, so an unchanged feed costs a 304
+	 * and nothing else. That is what a cron entry wants. With --force the feed is
+	 * downloaded and reimported whatever the ETag says, which is how you rebuild a
+	 * table that was truncated or dropped underneath the plugin.
+	 *
+	 * Either way a sync that is already running is left alone and this exits with
+	 * a "busy" warning: a second concurrent import would fight the first over the
+	 * staging table and could swap in a partial blocklist.
+	 *
+	 * ## OPTIONS
+	 *
+	 * [--force]
+	 * : Ignore the stored ETag.
+	 *
+	 * ## EXAMPLES
+	 *
+	 *     wp tfwp sync
+	 *     wp tfwp sync --force
+	 *
+	 * @param array $args
+	 * @param array $assoc_args
+	 */
+	public function sync( $args, $assoc_args ) {
+		$force  = (bool) \WP_CLI\Utils\get_flag_value( $assoc_args, 'force', false );
+		$result = TFWP_Sync::run_manual( $force );
+
+		$summary = sprintf(
+			'%s: %s (%s ranges, %.2fs)',
+			$result['status'],
+			$result['message'],
+			number_format_i18n( (int) $result['rows'] ),
+			(float) $result['duration']
+		);
+
+		if ( 'error' === $result['status'] ) {
+			WP_CLI::error( $summary );
+		}
+
+		if ( in_array( $result['status'], array( 'busy', 'skipped' ), true ) ) {
+			WP_CLI::warning( $summary );
+			return;
+		}
+
+		WP_CLI::success( $summary );
+	}
+
+	/**
+	 * Shows what the plugin is doing and whether anything is stopping it.
+	 *
+	 * ## OPTIONS
+	 *
+	 * [--format=<format>]
+	 * : Output format.
+	 * ---
+	 * default: table
+	 * options:
+	 *   - table
+	 *   - json
+	 *   - csv
+	 *   - yaml
+	 * ---
+	 *
+	 * ## EXAMPLES
+	 *
+	 *     wp tfwp status
+	 *     wp tfwp status --format=json
+	 *
+	 * @param array $args
+	 * @param array $assoc_args
+	 */
+	public function status( $args, $assoc_args ) {
+		$sync   = TFWP_Sync::state();
+		$counts = TFWP_Jail_Manager::counts();
+		$report = TFWP_Reporter::state();
+		$kill   = TFWP_Failsafe::disabled_reason();
+
+		$rows = array(
+			$this->row( 'mode', TFWP_Settings::mode() ),
+			$this->row( 'kill_switch', ( '' === $kill ) ? 'not active' : $kill . ' (' . TFWP_Failsafe::disable_file() . ')' ),
+			$this->row( 'api_configured', TFWP_Settings::configured() ? 'yes' : 'no (TFWP_API_URL and TFWP_API_KEY)' ),
+			$this->row( 'lookups', TFWP_Lookup::available() ? 'available' : 'unavailable' ),
+			$this->row( 'blocklist_rows', number_format_i18n( TFWP_Store::count( true ) ) ),
+			$this->row( 'sync_last_status', ( '' === $sync['last_status'] ) ? 'never run' : $sync['last_status'] ),
+			$this->row( 'sync_last_run', $this->when( (int) $sync['last_run'] ) ),
+			$this->row( 'sync_last_checked', $this->when( (int) $sync['last_checked'] ) ),
+			$this->row( 'sync_last_error', ( '' === $sync['last_error'] ) ? '-' : $sync['last_error'] ),
+			$this->row( 'sync_next_scheduled', $this->when( (int) wp_next_scheduled( 'tfwp_sync' ) ) ),
+			$this->row( 'bans_active', number_format_i18n( (int) $counts['bans_active'] ) ),
+			$this->row( 'bans_24h', number_format_i18n( (int) $counts['bans_24h'] ) ),
+			$this->row( 'bans_stored', number_format_i18n( (int) $counts['bans_stored'] ) ),
+			$this->row( 'jail_hits_24h', number_format_i18n( (int) $counts['events_24h'] ) ),
+			$this->row( 'report_enabled', TFWP_Reporter::is_enabled() ? 'yes' : 'no' ),
+			$this->row( 'report_queue', number_format_i18n( TFWP_Reporter::queue_size() ) ),
+			$this->row( 'report_last_run', $this->when( (int) $report['last_run'] ) ),
+			$this->row( 'report_last_error', ( '' === $report['last_error'] ) ? '-' : $report['last_error'] ),
+		);
+
+		foreach ( TFWP_Jail_Manager::activity( DAY_IN_SECONDS ) as $name => $jail ) {
+			if ( empty( $jail['enabled'] ) ) {
+				$state = 'off';
+			} elseif ( empty( $jail['enforces'] ) ) {
+				$state = 'monitoring';
+			} else {
+				$state = 'enforcing';
+			}
+
+			$rows[] = $this->row(
+				'jail_' . $name,
+				sprintf(
+					'%s, %d hits / %d weight / %d addresses / %d bans in 24h (threshold %d per %ds)',
+					$state,
+					(int) $jail['hits'],
+					(int) $jail['weight'],
+					(int) $jail['addresses'],
+					(int) $jail['bans'],
+					(int) $jail['threshold'],
+					(int) $jail['window']
+				)
+			);
+		}
+
+		$targets = TFWP_Export::targets();
+		$rows[]  = $this->row( 'export_targets', empty( $targets ) ? 'none enabled' : implode( ', ', $targets ) );
+		$rows[]  = $this->row( 'export_next_scheduled', $this->when( (int) wp_next_scheduled( TFWP_Export::CRON_HOOK ) ) );
+
+		foreach ( array( TFWP_Export::TARGET_NGINX, TFWP_Export::TARGET_CLOUDFLARE ) as $target ) {
+			$status = TFWP_Export::status( $target );
+			$rows[] = $this->row(
+				'export_' . $target,
+				sprintf(
+					'last run %s, %d exported, %d skipped%s',
+					$this->when( (int) $status['last_run'] ),
+					(int) $status['exported'],
+					(int) $status['skipped'],
+					( '' === (string) $status['error'] ) ? '' : ', error: ' . $status['error']
+				)
+			);
+		}
+
+		\WP_CLI\Utils\format_items(
+			$this->format( $assoc_args ),
+			$rows,
+			array( 'item', 'value' )
+		);
+
+		// Said after the table rather than in it, because these are the two states
+		// where every number above is misleading.
+		if ( '' !== $kill ) {
+			WP_CLI::warning( 'The kill switch is active: nothing is blocked, no jail records a hit and nothing is reported.' );
+		} elseif ( ! TFWP_Settings::is_enforcing() ) {
+			WP_CLI::log( 'Monitor mode: decisions are recorded and nothing is blocked, so the bans table stays empty by design.' );
+		}
+	}
+
+	/**
+	 * Asks the Threatfeed API whether an address is listed.
+	 *
+	 * Reports whether the answer came from the local cache or from the API. A
+	 * cached answer costs nothing; an uncached one is a network call, and is only
+	 * possible when lookups are enabled, the credentials are set and the circuit
+	 * breaker is closed.
+	 *
+	 * ## OPTIONS
+	 *
+	 * <ip>
+	 * : Address to look up.
+	 *
+	 * [--format=<format>]
+	 * : Output format.
+	 * ---
+	 * default: table
+	 * options:
+	 *   - table
+	 *   - json
+	 *   - csv
+	 *   - yaml
+	 * ---
+	 *
+	 * ## EXAMPLES
+	 *
+	 *     wp tfwp lookup 203.0.113.10
+	 *
+	 * @param array $args
+	 * @param array $assoc_args
+	 */
+	public function lookup( $args, $assoc_args ) {
+		$ip = $this->ip_argument( $args );
+
+		// Asked before check(), which caches its own answer and would make every
+		// lookup look like a cache hit afterwards.
+		$before     = TFWP_Lookup::cached_details( $ip );
+		$from_cache = ( null !== $before );
+
+		$verdict = TFWP_Lookup::check( $ip );
+		$details = TFWP_Lookup::cached_details( $ip );
+
+		if ( null === $verdict ) {
+			$answer = 'unknown';
+		} else {
+			$answer = $verdict ? 'listed' : 'clean';
+		}
+
+		$rows = array(
+			$this->row( 'address', $ip ),
+			$this->row( 'verdict', $answer ),
+			$this->row( 'source', $from_cache ? 'cache' : ( ( null === $verdict ) ? 'no answer' : 'api' ) ),
+			$this->row( 'checked_at', isset( $details['checked_at'] ) ? $this->when( (int) $details['checked_at'] ) : 'never' ),
+			$this->row( 'feed', isset( $details['feed'] ) ? (string) $details['feed'] : '-' ),
+			$this->row( 'confidence', isset( $details['confidence'] ) ? (string) (int) $details['confidence'] : '-' ),
+			$this->row( 'country', isset( $details['country'] ) ? (string) $details['country'] : '-' ),
+		);
+
+		\WP_CLI\Utils\format_items( $this->format( $assoc_args ), $rows, array( 'item', 'value' ) );
+
+		if ( null === $verdict ) {
+			// Deliberately not an error: "we do not know" is a normal answer, and
+			// every caller in the plugin treats it as permission to continue.
+			WP_CLI::warning( 'No verdict. Lookups are disabled, unconfigured, paused by the circuit breaker, or the address is not public.' );
+		}
+	}
+
+	/**
+	 * Answers whether a visitor from this address would be blocked, and why.
+	 *
+	 * Side-effect free: it reads the ban table, the synced blocklist and the
+	 * lookup cache, and never makes a network call or writes anything. This is the
+	 * command to run before switching a site from monitor to enforce.
+	 *
+	 * ## OPTIONS
+	 *
+	 * <ip>
+	 * : Address to test.
+	 *
+	 * [--format=<format>]
+	 * : Output format.
+	 * ---
+	 * default: table
+	 * options:
+	 *   - table
+	 *   - json
+	 *   - csv
+	 *   - yaml
+	 * ---
+	 *
+	 * ## EXAMPLES
+	 *
+	 *     wp tfwp check 203.0.113.10
+	 *
+	 * @param array $args
+	 * @param array $assoc_args
+	 */
+	public function check( $args, $assoc_args ) {
+		$ip = $this->ip_argument( $args );
+
+		$verdict = TFWP_Admin::verdict( $ip );
+
+		$rows = array(
+			$this->row( 'address', $verdict['ip'] ),
+			$this->row( 'outcome', $verdict['outcome'] ),
+			$this->row( 'blocked', $verdict['block'] ? 'yes' : 'no' ),
+			$this->row( 'mode', $verdict['mode'] ),
+			$this->row( 'kill_switch', ( '' === $verdict['disabled'] ) ? 'not active' : $verdict['disabled'] ),
+			$this->row( 'allowlisted', $verdict['allowlisted'] ? 'yes' : 'no' ),
+			$this->row( 'matched', ( '' === $verdict['source'] ) ? 'nothing' : $verdict['source'] ),
+			$this->row( 'reason', ( '' === $verdict['reason'] ) ? '-' : $verdict['reason'] ),
+			$this->row( 'retry_after', (string) (int) $verdict['retry_after'] ),
+		);
+
+		\WP_CLI\Utils\format_items( $this->format( $assoc_args ), $rows, array( 'item', 'value' ) );
+
+		// Not part of the address-based verdict above, and the difference has
+		// surprised people: an authenticated administrator is exempt whoever they
+		// are connecting from.
+		WP_CLI::log( 'Logged-in administrators are never blocked or jailed, independently of the allowlist.' );
+	}
+
+	/**
+	 * Lists recent bans, newest first, including ones that have lapsed.
+	 *
+	 * An empty list on a site in monitor mode is correct rather than a fault:
+	 * nothing is ever written to the bans table until the site enforces. Monitor
+	 * trips are in the decision log as jail_would_ban.
+	 *
+	 * ## OPTIONS
+	 *
+	 * [--limit=<number>]
+	 * : How many rows to show.
+	 * ---
+	 * default: 25
+	 * ---
+	 *
+	 * [--format=<format>]
+	 * : Output format.
+	 * ---
+	 * default: table
+	 * options:
+	 *   - table
+	 *   - json
+	 *   - csv
+	 *   - yaml
+	 * ---
+	 *
+	 * ## EXAMPLES
+	 *
+	 *     wp tfwp bans
+	 *     wp tfwp bans --limit=100 --format=csv
+	 *
+	 * @param array $args
+	 * @param array $assoc_args
+	 */
+	public function bans( $args, $assoc_args ) {
+		$limit = (int) \WP_CLI\Utils\get_flag_value( $assoc_args, 'limit', 25 );
+		$bans  = TFWP_Jail_Manager::recent_bans( $limit );
+
+		if ( empty( $bans ) ) {
+			WP_CLI::log( TFWP_Settings::is_enforcing()
+				? 'No bans recorded.'
+				: 'No bans recorded, which is expected: this site is in monitor mode and never writes a ban row.' );
+			return;
+		}
+
+		$rows = array();
+		foreach ( $bans as $ban ) {
+			$rows[] = array(
+				'id'      => (int) $ban['id'],
+				'ip'      => (string) $ban['ip_text'],
+				'jail'    => (string) $ban['jail'],
+				'strikes' => (int) $ban['strikes'],
+				'active'  => empty( $ban['active'] ) ? 'no' : 'yes',
+				'banned'  => $this->when( (int) $ban['created_at'] ),
+				'expires' => empty( $ban['active'] ) ? 'lapsed' : ( (int) $ban['expires_in'] ) . 's',
+				'reason'  => (string) $ban['reason'],
+			);
+		}
+
+		\WP_CLI\Utils\format_items(
+			$this->format( $assoc_args ),
+			$rows,
+			array( 'id', 'ip', 'jail', 'strikes', 'active', 'banned', 'expires', 'reason' )
+		);
+	}
+
+	/**
+	 * Lifts a ban.
+	 *
+	 * Also clears the address's recorded hits and its remembered strike count,
+	 * because otherwise its next request walks straight back into the same
+	 * threshold and it comes back with a longer ban.
+	 *
+	 * ## OPTIONS
+	 *
+	 * <ip>
+	 * : Address to unban.
+	 *
+	 * ## EXAMPLES
+	 *
+	 *     wp tfwp unban 203.0.113.10
+	 *
+	 * @param array $args
+	 * @param array $assoc_args
+	 */
+	public function unban( $args, $assoc_args ) {
+		unset( $assoc_args );
+
+		$ip = $this->ip_argument( $args );
+
+		if ( TFWP_Jail_Manager::unban( $ip ) ) {
+			WP_CLI::success( sprintf( 'Unbanned %s and cleared its hits and strikes.', $ip ) );
+			return;
+		}
+
+		WP_CLI::warning( sprintf( 'No ban row existed for %s. Its recorded hits and strikes were cleared anyway.', $ip ) );
+	}
+
+	/**
+	 * Reads or edits the list of addresses that are never blocked.
+	 *
+	 * The allowlist is checked before the ban table, the blocklist and the lookup
+	 * cache, and it applies on wp-login.php too, so it is the way back in if
+	 * enforcement turns out to be blocking the wrong people.
+	 *
+	 * ## OPTIONS
+	 *
+	 * <operation>
+	 * : What to do.
+	 * ---
+	 * options:
+	 *   - list
+	 *   - add
+	 *   - remove
+	 * ---
+	 *
+	 * [<ip>]
+	 * : Address or CIDR, for add and remove.
+	 *
+	 * [--format=<format>]
+	 * : Output format for list.
+	 * ---
+	 * default: table
+	 * options:
+	 *   - table
+	 *   - json
+	 *   - csv
+	 *   - yaml
+	 * ---
+	 *
+	 * ## EXAMPLES
+	 *
+	 *     wp tfwp allowlist list
+	 *     wp tfwp allowlist add 203.0.113.0/24
+	 *     wp tfwp allowlist remove 203.0.113.10
+	 *
+	 * @param array $args
+	 * @param array $assoc_args
+	 */
+	public function allowlist( $args, $assoc_args ) {
+		$operation = isset( $args[0] ) ? strtolower( (string) $args[0] ) : '';
+		$value     = isset( $args[1] ) ? trim( (string) $args[1] ) : '';
+
+		$stored = TFWP_Settings::get( 'allowlist', array() );
+		if ( ! is_array( $stored ) ) {
+			$stored = array();
+		}
+
+		if ( 'list' === $operation ) {
+			$effective = TFWP_Settings::allowlist();
+			if ( empty( $effective ) ) {
+				WP_CLI::log( 'The allowlist is empty.' );
+				return;
+			}
+
+			$rows = array();
+			foreach ( $effective as $entry ) {
+				$rows[] = array(
+					'entry'  => (string) $entry,
+					// A constant-sourced entry cannot be removed from here, and saying
+					// so saves an operator wondering why the removal did nothing.
+					'source' => in_array( $entry, $stored, true ) ? 'settings' : 'TFWP_ALLOWLIST',
+				);
+			}
+
+			\WP_CLI\Utils\format_items( $this->format( $assoc_args ), $rows, array( 'entry', 'source' ) );
+			return;
+		}
+
+		if ( '' === $value ) {
+			WP_CLI::error( sprintf( 'An address or CIDR is required: wp tfwp allowlist %s <ip>', $operation ) );
+		}
+
+		// Validated with the function the firewall matches with, so anything that
+		// saves here is something that will match.
+		if ( false === TFWP_IP::bounds( $value ) ) {
+			WP_CLI::error( sprintf( '"%s" is not an address or a CIDR.', $value ) );
+		}
+
+		if ( 'add' === $operation ) {
+			if ( in_array( $value, $stored, true ) ) {
+				WP_CLI::warning( sprintf( '%s is already on the allowlist.', $value ) );
+				return;
+			}
+
+			$stored[] = $value;
+			TFWP_Settings::set( 'allowlist', array_values( $stored ) );
+			WP_CLI::success( sprintf( 'Added %s to the allowlist.', $value ) );
+			return;
+		}
+
+		if ( 'remove' === $operation ) {
+			if ( ! in_array( $value, $stored, true ) ) {
+				if ( in_array( $value, TFWP_Settings::allowlist(), true ) ) {
+					WP_CLI::error( sprintf( '%s comes from TFWP_ALLOWLIST in wp-config.php; remove it there.', $value ) );
+				}
+				WP_CLI::warning( sprintf( '%s is not on the allowlist.', $value ) );
+				return;
+			}
+
+			$stored = array_values( array_diff( $stored, array( $value ) ) );
+			TFWP_Settings::set( 'allowlist', $stored );
+			WP_CLI::success( sprintf( 'Removed %s from the allowlist.', $value ) );
+			return;
+		}
+
+		WP_CLI::error( 'Unknown operation. Use list, add or remove.' );
+	}
+
+	/**
+	 * Sends the queued attacker reports upstream now.
+	 *
+	 * The queue is deduplicated per address and category, so a sustained attack
+	 * costs one report rather than one per hit. Reporting is independent of
+	 * enforcement: a site in monitor mode is still a useful sensor.
+	 *
+	 * ## OPTIONS
+	 *
+	 * [--limit=<number>]
+	 * : Values in this batch. The API rejects more than 500.
+	 * ---
+	 * default: 500
+	 * ---
+	 *
+	 * ## EXAMPLES
+	 *
+	 *     wp tfwp report-flush
+	 *
+	 * @subcommand report-flush
+	 *
+	 * @param array $args
+	 * @param array $assoc_args
+	 */
+	public function report_flush( $args, $assoc_args ) {
+		unset( $args );
+
+		$limit  = (int) \WP_CLI\Utils\get_flag_value( $assoc_args, 'limit', TFWP_Reporter::MAX_BATCH );
+		$result = TFWP_Reporter::flush( $limit );
+
+		$summary = sprintf(
+			'%d sent, %d rejected upstream, %d skipped, %d failed, %d dropped. %d still queued.',
+			(int) $result['sent'],
+			(int) $result['rejected'],
+			(int) $result['skipped'],
+			(int) $result['failed'],
+			(int) $result['dropped'],
+			TFWP_Reporter::queue_size()
+		);
+
+		if ( (int) $result['failed'] > 0 ) {
+			WP_CLI::error( $summary . ' Error: ' . $result['error'] );
+		}
+
+		if ( '' !== (string) $result['error'] ) {
+			// Reporting being switched off or paused by the breaker is a state, not
+			// a failure, so this does not exit non-zero.
+			WP_CLI::warning( $result['error'] );
+			return;
+		}
+
+		// Not an error: the send worked. But a batch the API threw away is worth
+		// saying out loud, because the rows are already gone.
+		if ( (int) $result['rejected'] > 0 ) {
+			WP_CLI::warning( 'The API rejected some addresses; see report_rejected in the decision log for why.' );
+		}
+
+		WP_CLI::success( $summary );
+	}
+
+	/**
+	 * Pushes the blocklist out to the configured edge targets.
+	 *
+	 * A dry run produces the same output and counts without writing the nginx
+	 * include or calling Cloudflare, which is the safe way to find out how much
+	 * of the blocklist actually fits.
+	 *
+	 * Naming a target runs it whether or not it is enabled in settings, because
+	 * asking for it by name is explicit intent; the default respects the settings.
+	 *
+	 * ## OPTIONS
+	 *
+	 * [--target=<target>]
+	 * : Which target to export.
+	 * ---
+	 * default: all
+	 * options:
+	 *   - all
+	 *   - nginx
+	 *   - cloudflare
+	 * ---
+	 *
+	 * [--dry-run]
+	 * : Produce the output without writing or calling out.
+	 *
+	 * ## EXAMPLES
+	 *
+	 *     wp tfwp export --dry-run
+	 *     wp tfwp export --target=nginx
+	 *
+	 * @param array $args
+	 * @param array $assoc_args
+	 */
+	public function export( $args, $assoc_args ) {
+		unset( $args );
+
+		$target  = (string) \WP_CLI\Utils\get_flag_value( $assoc_args, 'target', 'all' );
+		$dry_run = (bool) \WP_CLI\Utils\get_flag_value( $assoc_args, 'dry-run', false );
+
+		$results = TFWP_Export::run( $target, $dry_run );
+		$errors  = array();
+
+		foreach ( $results as $name => $report ) {
+			if ( 'none' === $name ) {
+				WP_CLI::warning( (string) $report['error'] );
+				return;
+			}
+
+			WP_CLI::log( WP_CLI::colorize( '%B' . $name . '%n' ) );
+
+			$rows = array(
+				$this->row( 'dry_run', empty( $report['dry_run'] ) ? 'no' : 'yes' ),
+				$this->row( 'blocklist_rows', number_format_i18n( (int) $report['rows'] ) ),
+				$this->row( 'exported', number_format_i18n( (int) $report['exported'] ) ),
+				$this->row( 'skipped', number_format_i18n( (int) $report['skipped'] ) ),
+				$this->row( 'duration', sprintf( '%.3fs', (float) $report['duration'] ) ),
+			);
+
+			if ( '' !== (string) $report['path'] ) {
+				$rows[] = $this->row( 'path', (string) $report['path'] );
+			}
+			if ( (int) $report['bytes'] > 0 ) {
+				$rows[] = $this->row( 'bytes', number_format_i18n( (int) $report['bytes'] ) );
+			}
+			if ( '' !== (string) $report['operation_id'] ) {
+				$rows[] = $this->row( 'operation_id', (string) $report['operation_id'] );
+			}
+
+			\WP_CLI\Utils\format_items( 'table', $rows, array( 'item', 'value' ) );
+
+			if ( ! empty( $report['preview'] ) ) {
+				WP_CLI::log( 'Preview:' );
+				foreach ( (array) $report['preview'] as $line ) {
+					WP_CLI::log( '  ' . $line );
+				}
+			}
+
+			if ( '' !== (string) $report['note'] ) {
+				WP_CLI::log( $report['note'] );
+			}
+
+			if ( '' !== (string) $report['error'] ) {
+				$errors[] = $name . ': ' . $report['error'];
+			}
+		}
+
+		if ( ! empty( $errors ) ) {
+			WP_CLI::error( implode( ' / ', $errors ) );
+		}
+
+		WP_CLI::success( $dry_run ? 'Dry run complete; nothing was written.' : 'Export complete.' );
+	}
+
+	/**
+	 * Shows the outcome of the last export run.
+	 *
+	 * For Cloudflare it also asks what became of the last bulk replace, because a
+	 * successful export only means the replacement was accepted: Cloudflare
+	 * applies it in the background.
+	 *
+	 * ## OPTIONS
+	 *
+	 * [--target=<target>]
+	 * : Which target to report on.
+	 * ---
+	 * default: all
+	 * options:
+	 *   - all
+	 *   - nginx
+	 *   - cloudflare
+	 * ---
+	 *
+	 * [--format=<format>]
+	 * : Output format.
+	 * ---
+	 * default: table
+	 * options:
+	 *   - table
+	 *   - json
+	 *   - csv
+	 *   - yaml
+	 * ---
+	 *
+	 * ## EXAMPLES
+	 *
+	 *     wp tfwp export-status
+	 *     wp tfwp export-status --target=cloudflare
+	 *
+	 * @subcommand export-status
+	 *
+	 * @param array $args
+	 * @param array $assoc_args
+	 */
+	public function export_status( $args, $assoc_args ) {
+		unset( $args );
+
+		$requested = strtolower( (string) \WP_CLI\Utils\get_flag_value( $assoc_args, 'target', 'all' ) );
+		$targets   = ( 'all' === $requested || '' === $requested )
+			? array( TFWP_Export::TARGET_NGINX, TFWP_Export::TARGET_CLOUDFLARE )
+			: array( $requested );
+
+		$enabled = TFWP_Export::targets();
+		$rows    = array();
+
+		foreach ( $targets as $target ) {
+			$status = TFWP_Export::status( $target );
+
+			$rows[] = array(
+				'target'   => $target,
+				'enabled'  => in_array( $target, $enabled, true ) ? 'yes' : 'no',
+				'last_run' => $this->when( (int) $status['last_run'] ),
+				'exported' => (int) $status['exported'],
+				'skipped'  => (int) $status['skipped'],
+				'rows'     => (int) $status['rows'],
+				'detail'   => $this->export_detail( $target, $status ),
+				'error'    => ( '' === (string) $status['error'] ) ? '-' : (string) $status['error'],
+			);
+		}
+
+		\WP_CLI\Utils\format_items(
+			$this->format( $assoc_args ),
+			$rows,
+			array( 'target', 'enabled', 'last_run', 'exported', 'skipped', 'rows', 'detail', 'error' )
+		);
+
+		if ( in_array( TFWP_Export::TARGET_NGINX, $targets, true ) ) {
+			WP_CLI::log( 'nginx re-reads its configuration only on reload, so a rewritten include changes nothing until "nginx -t && systemctl reload nginx" runs.' );
+		}
+	}
+
+	/**
+	 * What is worth saying about one target beyond the counts.
+	 *
+	 * @param string $target
+	 * @param array  $status
+	 * @return string
+	 */
+	private function export_detail( $target, array $status ) {
+		if ( TFWP_Export::TARGET_NGINX === $target ) {
+			return 'path ' . TFWP_Export::nginx_path();
+		}
+
+		$missing = TFWP_Export::cloudflare_missing();
+		if ( ! empty( $missing ) ) {
+			return 'not configured: ' . implode( ', ', $missing );
+		}
+
+		$operation = (string) $status['operation_id'];
+		if ( '' === $operation ) {
+			return 'no bulk operation on record';
+		}
+
+		$live = TFWP_Export::cloudflare_operation_status( $operation );
+		if ( is_wp_error( $live ) ) {
+			return sprintf( 'operation %s, status unavailable: %s', $operation, $live->get_error_message() );
+		}
+
+		return sprintf(
+			'operation %s, status %s%s',
+			$operation,
+			$live['status'],
+			( '' === $live['error'] ) ? '' : ' (' . $live['error'] . ')'
+		);
+	}
+
+	/**
+	 * Switches the plugin off without touching the database.
+	 *
+	 * Creates the kill-switch file. Nothing is blocked, no jail records a hit and
+	 * nothing is reported or synced while it exists, and it can be removed over
+	 * FTP alone if the admin screens are unreachable.
+	 *
+	 * ## EXAMPLES
+	 *
+	 *     wp tfwp disable
+	 *
+	 * @param array $args
+	 * @param array $assoc_args
+	 */
+	public function disable( $args, $assoc_args ) {
+		unset( $args, $assoc_args );
+
+		$file = TFWP_Failsafe::disable_file();
+
+		if ( file_exists( $file ) ) {
+			WP_CLI::warning( sprintf( 'Already disabled: %s exists.', $file ) );
+			return;
+		}
+
+		$body = "Threatfeed WP is disabled while this file exists.\n"
+			. 'Created ' . gmdate( 'Y-m-d H:i:s' ) . " UTC by wp tfwp disable.\n"
+			. "Delete it, or run wp tfwp enable, to resume enforcement.\n";
+
+		// phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_file_put_contents
+		if ( false === file_put_contents( $file, $body ) ) {
+			WP_CLI::error( sprintf( 'Could not write %s. Check the permissions on the wp-content directory.', $file ) );
+		}
+
+		TFWP_Failsafe::reset();
+
+		WP_CLI::success( sprintf( 'Disabled. Created %s.', $file ) );
+	}
+
+	/**
+	 * Switches the plugin back on by removing the kill-switch file.
+	 *
+	 * ## EXAMPLES
+	 *
+	 *     wp tfwp enable
+	 *
+	 * @param array $args
+	 * @param array $assoc_args
+	 */
+	public function enable( $args, $assoc_args ) {
+		unset( $args, $assoc_args );
+
+		$file = TFWP_Failsafe::disable_file();
+
+		if ( ! file_exists( $file ) ) {
+			WP_CLI::warning( sprintf( 'Nothing to do: %s does not exist.', $file ) );
+		} elseif ( ! unlink( $file ) ) { // phpcs:ignore WordPress.WP.AlternativeFunctions.unlink_unlink
+			WP_CLI::error( sprintf( 'Could not remove %s.', $file ) );
+		} else {
+			TFWP_Failsafe::reset();
+			WP_CLI::success( sprintf( 'Removed %s.', $file ) );
+		}
+
+		// The constant is the other, independent switch, and removing the file does
+		// nothing while it is set.
+		if ( defined( 'TFWP_DISABLE' ) && TFWP_DISABLE ) {
+			WP_CLI::warning( 'TFWP_DISABLE is still set in wp-config.php, so the plugin remains switched off.' );
+			return;
+		}
+
+		WP_CLI::log( sprintf( 'Mode is %s.', TFWP_Settings::mode() ) );
+	}
+
+	/* -------------------------------------------------------------- helpers */
+
+	/**
+	 * @param string $item
+	 * @param string $value
+	 * @return array
+	 */
+	private function row( $item, $value ) {
+		return array(
+			'item'  => (string) $item,
+			'value' => (string) $value,
+		);
+	}
+
+	private function format( array $assoc_args ) {
+		$format = (string) \WP_CLI\Utils\get_flag_value( $assoc_args, 'format', 'table' );
+
+		return in_array( $format, array( 'table', 'json', 'csv', 'yaml' ), true ) ? $format : 'table';
+	}
+
+	/**
+	 * First positional argument, as a validated address.
+	 *
+	 * @param array $args
+	 * @return string
+	 */
+	private function ip_argument( array $args ) {
+		$ip = isset( $args[0] ) ? trim( (string) $args[0] ) : '';
+
+		if ( ! TFWP_IP::is_valid( $ip ) ) {
+			WP_CLI::error( sprintf( '"%s" is not a valid IP address.', $ip ) );
+		}
+
+		return $ip;
+	}
+
+	private function when( $timestamp ) {
+		$timestamp = (int) $timestamp;
+		if ( $timestamp <= 0 ) {
+			return 'never';
+		}
+
+		return gmdate( 'Y-m-d H:i:s', $timestamp ) . ' UTC';
+	}
+}
+
+WP_CLI::add_command( 'tfwp', 'TFWP_CLI' );

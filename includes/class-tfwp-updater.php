@@ -8,6 +8,10 @@
  * plugin slug. GitHub's automatic source zip is never used: it unpacks as
  * threatfeed-for-wp-<tag> and WordPress would then install a second copy.
  *
+ * Off-directory plugins must appear in the transient's no_update list or the
+ * Plugins screen Enable auto-updates request fails. That entry is written even
+ * when GitHub has not been reached yet.
+ *
  * The repo is public, so no token is required. Define TFWP_DISABLE_UPDATES to
  * turn this off.
  */
@@ -30,19 +34,45 @@ class TFWP_Updater {
 			return;
 		}
 
+		// pre_set runs during a real update check and may call GitHub.
 		add_filter( 'pre_set_site_transient_update_plugins', array( __CLASS__, 'inject' ) );
+		// Reading the transient (Plugins screen, auto-update toggle) must still
+		// see this plugin, without waiting for that check or hitting GitHub.
+		add_filter( 'site_transient_update_plugins', array( __CLASS__, 'inject_on_read' ) );
 		add_filter( 'plugins_api', array( __CLASS__, 'information' ), 10, 3 );
 		add_filter( 'upgrader_source_selection', array( __CLASS__, 'fix_source_dir' ), 10, 4 );
 	}
 
 	/**
-	 * Put this plugin into the update transient so the Plugins screen can
-	 * offer an update, and so Enable auto-updates appears at all.
+	 * Inject during WordPress's scheduled/forced update check. May network.
 	 *
 	 * @param object|false $transient
 	 * @return object|false
 	 */
 	public static function inject( $transient ) {
+		return self::apply( $transient, true );
+	}
+
+	/**
+	 * Inject when the transient is read. Cache or a placeholder only — a GitHub
+	 * round trip on every admin page would be the wrong default.
+	 *
+	 * @param object|false $transient
+	 * @return object|false
+	 */
+	public static function inject_on_read( $transient ) {
+		if ( ! is_object( $transient ) ) {
+			return $transient;
+		}
+		return self::apply( $transient, false );
+	}
+
+	/**
+	 * @param object|false $transient
+	 * @param bool         $network Allow a GitHub fetch when the cache is cold.
+	 * @return object|false
+	 */
+	private static function apply( $transient, $network ) {
 		if ( ! is_object( $transient ) ) {
 			return $transient;
 		}
@@ -53,19 +83,15 @@ class TFWP_Updater {
 			$transient->no_update = array();
 		}
 
-		$release = self::latest();
-		if ( ! $release ) {
-			return $transient;
-		}
+		$plugin  = plugin_basename( TFWP_FILE );
+		$release = self::latest( $network );
+		$newer   = $release && version_compare( $release['version'], TFWP_VERSION, '>' );
 
-		$item   = self::item( $release );
-		$plugin = plugin_basename( TFWP_FILE );
-
-		if ( version_compare( $release['version'], TFWP_VERSION, '>' ) ) {
-			$transient->response[ $plugin ] = $item;
+		if ( $newer ) {
+			$transient->response[ $plugin ] = self::item( $release );
 			unset( $transient->no_update[ $plugin ] );
 		} else {
-			$transient->no_update[ $plugin ] = $item;
+			$transient->no_update[ $plugin ] = $release ? self::item( $release ) : self::placeholder();
 			unset( $transient->response[ $plugin ] );
 		}
 
@@ -85,23 +111,18 @@ class TFWP_Updater {
 			return $result;
 		}
 
-		$release = self::latest();
-		if ( ! $release ) {
-			return $result;
-		}
-
-		$changelog = isset( $release['body'] ) ? $release['body'] : '';
-		if ( '' === $changelog ) {
-			$changelog = 'See the release notes on GitHub.';
-		}
+		$release = self::latest( true );
+		$version = $release ? $release['version'] : TFWP_VERSION;
+		$zip     = $release ? $release['zip'] : '';
+		$changelog = ( $release && '' !== $release['body'] ) ? $release['body'] : 'See the release notes on GitHub.';
 
 		return (object) array(
 			'name'          => 'Threatfeed WP',
 			'slug'          => self::SLUG,
-			'version'       => $release['version'],
+			'version'       => $version,
 			'author'        => 'Threatfeed',
 			'homepage'      => 'https://github.com/' . self::REPO,
-			'download_link' => $release['zip'],
+			'download_link' => $zip,
 			'requires'      => '5.8',
 			'requires_php'  => '7.4',
 			'sections'      => array(
@@ -151,13 +172,17 @@ class TFWP_Updater {
 	}
 
 	/**
+	 * @param bool $network
 	 * @return array{version:string,zip:string,url:string,body:string}|null
 	 */
-	private static function latest() {
-		$force = isset( $_GET['force-check'] ); // phpcs:ignore WordPress.Security.NonceVerification.Recommended
+	private static function latest( $network ) {
+		$force  = $network && isset( $_GET['force-check'] ); // phpcs:ignore WordPress.Security.NonceVerification.Recommended
 		$cached = get_site_transient( self::CACHE_KEY );
 		if ( ! $force && is_array( $cached ) && isset( $cached['version'], $cached['zip'] ) ) {
 			return $cached;
+		}
+		if ( ! $network ) {
+			return is_array( $cached ) && isset( $cached['version'], $cached['zip'] ) ? $cached : null;
 		}
 
 		$response = wp_safe_remote_get(
@@ -215,12 +240,34 @@ class TFWP_Updater {
 	 * @return object
 	 */
 	private static function item( array $release ) {
+		$plugin = plugin_basename( TFWP_FILE );
 		return (object) array(
+			'id'           => $plugin,
 			'slug'         => self::SLUG,
-			'plugin'       => plugin_basename( TFWP_FILE ),
+			'plugin'       => $plugin,
 			'new_version'  => $release['version'],
 			'url'          => $release['url'],
 			'package'      => $release['zip'],
+			'requires'     => '5.8',
+			'requires_php' => '7.4',
+		);
+	}
+
+	/**
+	 * Enough of an update object for WordPress to treat this as a known plugin
+	 * when GitHub has not been contacted yet.
+	 *
+	 * @return object
+	 */
+	private static function placeholder() {
+		$plugin = plugin_basename( TFWP_FILE );
+		return (object) array(
+			'id'           => $plugin,
+			'slug'         => self::SLUG,
+			'plugin'       => $plugin,
+			'new_version'  => TFWP_VERSION,
+			'url'          => 'https://github.com/' . self::REPO,
+			'package'      => '',
 			'requires'     => '5.8',
 			'requires_php' => '7.4',
 		);

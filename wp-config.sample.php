@@ -18,6 +18,7 @@ define( 'TFWP_API_KEY', 'your-client-api-key' );             // never a staff to
 // --- Mode / kill switch ---
 // define( 'TFWP_MODE', 'monitor' );   // or 'enforce'; overrides the admin setting
 // define( 'TFWP_DISABLE', true );     // halt enforcement, jails, reporting and sync
+// define( 'TFWP_DISABLE_UPDATES', true ); // stop checking GitHub Releases for plugin updates
 
 // --- Trusted proxies (only when the site sits behind a CDN/load balancer) ---
 // Empty / unset means REMOTE_ADDR is the client. Never set 0.0.0.0/0.

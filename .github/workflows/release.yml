@@ -1,0 +1,42 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Check version matches the tag
+        run: |
+          VERSION="${GITHUB_REF_NAME#v}"
+          grep -q "Version:     ${VERSION}" threatfeed-wp.php
+          grep -q "define( 'TFWP_VERSION', '${VERSION}' );" threatfeed-wp.php
+
+      - name: Build threatfeed-wp.zip
+        run: |
+          STAGE="$(mktemp -d)"
+          mkdir "$STAGE/threatfeed-wp"
+          tar -C "$GITHUB_WORKSPACE" \
+            --exclude='.git' \
+            --exclude='.github' \
+            --exclude='.gitignore' \
+            --exclude='.devtest' \
+            -cf - . | tar -C "$STAGE/threatfeed-wp" -xf -
+          mkdir -p dist
+          (cd "$STAGE" && zip -r "$GITHUB_WORKSPACE/dist/threatfeed-wp.zip" threatfeed-wp)
+          unzip -l dist/threatfeed-wp.zip | head
+
+      - name: Create GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          files: dist/threatfeed-wp.zip
+          generate_release_notes: true
+          fail_on_unmatched_files: true

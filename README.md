@@ -48,9 +48,11 @@ not been done.
 
 ## Install
 
-1. Copy this directory into `wp-content/plugins/` and name the folder
-   `threatfeed-wp`. If you downloaded a GitHub zip it will unpack as
-   `threatfeed-for-wp-main` (or similar); rename it before activating.
+1. Download `threatfeed-wp.zip` from the
+   [latest release](https://github.com/Marzlio/threatfeed-for-wp/releases/latest).
+   In wp-admin go to **Plugins → Add New → Upload Plugin** and choose that zip.
+   Do not use GitHub's **Code → Download ZIP**: that unpacks with the wrong
+   folder name, and WordPress will not apply later updates to it.
 2. Copy the defines you need from [`wp-config.sample.php`](wp-config.sample.php)
    into `wp-config.php`, above the `/* That's all, stop editing! */` line.
    At minimum set the two required credentials:
@@ -76,6 +78,11 @@ not been done.
    wp tfwp status
    ```
 
+Later versions appear on the Plugins screen the same way wordpress.org plugins
+do. Turn on **Enable auto-updates** there if you want them applied without a
+click. Updates come from GitHub Releases, not from wordpress.org. The optional
+must-use loader is a separate file and is not updated with the plugin.
+
 ## wp-config.php constants
 
 Configuration that decides *where the plugin talks* or *whether it enforces*
@@ -90,6 +97,7 @@ they liked.
 | `TFWP_API_KEY` | yes | string | Client API key. Never stored in the database. |
 | `TFWP_MODE` | no | `'monitor'` or `'enforce'` | Pins the mode and overrides the admin setting. Anything else is read as `monitor`. Lets you drop a site back to monitoring by editing one file, with no database access. |
 | `TFWP_DISABLE` | no | truthy | Kill switch. Halts enforcement, jail recording, reporting and syncing. |
+| `TFWP_DISABLE_UPDATES` | no | truthy | Stops the plugin checking GitHub Releases for updates. |
 | `TFWP_TRUSTED_PROXIES` | no | comma-separated string or array of addresses/CIDRs | Peers permitted to declare the client address. Empty means the socket peer *is* the client. |
 | `TFWP_CLIENT_IP_HEADER` | no | header name | The forwarded header to read, consulted only when the peer is a trusted proxy. `-` and case are normalised, so `CF-Connecting-IP` and `HTTP_CF_CONNECTING_IP` both work. |
 | `TFWP_ALLOWLIST` | no | comma-separated string or array of addresses/CIDRs | Addresses that are never blocked, merged with the list in the admin screen and not editable from it. |

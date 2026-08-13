@@ -22,7 +22,7 @@ if ( ! defined( 'WP_CLI' ) || ! WP_CLI ) {
 
 /**
  * Manage the Threatfeed firewall: sync the blocklist, inspect state, test
- * addresses and lift bans.
+ * addresses, and ban or lift bans.
  */
 class TFWP_CLI {
 
@@ -179,7 +179,7 @@ class TFWP_CLI {
 		if ( '' !== $kill ) {
 			WP_CLI::warning( 'The kill switch is active: nothing is blocked, no jail records a hit and nothing is reported.' );
 		} elseif ( ! TFWP_Settings::is_enforcing() ) {
-			WP_CLI::log( 'Monitor mode: decisions are recorded and nothing is blocked, so the bans table stays empty by design.' );
+			WP_CLI::log( 'Monitor mode: jail trips do not write ban rows. A manual ban (wp tfwp ban) still 403s that address.' );
 		}
 	}
 
@@ -308,9 +308,9 @@ class TFWP_CLI {
 	/**
 	 * Lists recent bans, newest first, including ones that have lapsed.
 	 *
-	 * An empty list on a site in monitor mode is correct rather than a fault:
-	 * nothing is ever written to the bans table until the site enforces. Monitor
-	 * trips are in the decision log as jail_would_ban.
+	 * An empty list on a site in monitor mode is usually correct rather than a
+	 * fault: jail trips never write a ban row until the site enforces. Monitor
+	 * trips are in the decision log as jail_would_ban. Manual bans still appear.
 	 *
 	 * ## OPTIONS
 	 *
@@ -346,7 +346,7 @@ class TFWP_CLI {
 		if ( empty( $bans ) ) {
 			WP_CLI::log( TFWP_Settings::is_enforcing()
 				? 'No bans recorded.'
-				: 'No bans recorded, which is expected: this site is in monitor mode and never writes a ban row.' );
+				: 'No bans recorded. In monitor mode jail trips never write a row; a manual ban still would.' );
 			return;
 		}
 
@@ -369,6 +369,74 @@ class TFWP_CLI {
 			$rows,
 			array( 'id', 'ip', 'jail', 'strikes', 'active', 'banned', 'expires', 'reason' )
 		);
+	}
+
+	/**
+	 * Bans an address immediately.
+	 *
+	 * Writes a local ban row with jail "manual" and queues an upstream report as
+	 * category other. Unlike jail trips, a manual ban 403s even while the site is
+	 * in monitor mode. Allowlisted and private addresses are refused.
+	 *
+	 * ## OPTIONS
+	 *
+	 * <ip>
+	 * : Address to ban.
+	 *
+	 * [--days=<days>]
+	 * : How long the ban lasts.
+	 * ---
+	 * default: 7
+	 * ---
+	 *
+	 * [--reason=<reason>]
+	 * : Stored on the ban row and sent with the report.
+	 *
+	 * ## EXAMPLES
+	 *
+	 *     wp tfwp ban 203.0.113.10
+	 *     wp tfwp ban 203.0.113.10 --days=1 --reason="phone test"
+	 *
+	 * @param array $args
+	 * @param array $assoc_args
+	 */
+	public function ban( $args, $assoc_args ) {
+		$ip     = $this->ip_argument( $args );
+		$days   = max( 1, min( 365, (int) \WP_CLI\Utils\get_flag_value( $assoc_args, 'days', 7 ) ) );
+		$reason = (string) \WP_CLI\Utils\get_flag_value( $assoc_args, 'reason', 'Manual ban' );
+		if ( '' === trim( $reason ) ) {
+			$reason = 'Manual ban';
+		}
+
+		if ( TFWP_Failsafe::is_disabled() ) {
+			WP_CLI::error( 'The kill switch is on, so nothing can be banned.' );
+		}
+
+		if ( TFWP_IP::in_ranges( $ip, TFWP_Settings::allowlist() ) ) {
+			WP_CLI::error( sprintf( '%s is on the allowlist and cannot be banned. Remove it first.', $ip ) );
+		}
+
+		if ( ! TFWP_IP::is_public( $ip ) ) {
+			WP_CLI::error( sprintf( '%s is private or reserved and cannot be banned.', $ip ) );
+		}
+
+		$row = TFWP_Jail_Manager::ban( $ip, TFWP_Jail_Manager::MANUAL_JAIL, $reason, $days * DAY_IN_SECONDS );
+		if ( ! $row ) {
+			WP_CLI::error( sprintf( 'Could not ban %s.', $ip ) );
+		}
+
+		TFWP_Reporter::queue(
+			$ip,
+			'other',
+			$reason,
+			array(
+				'jail' => TFWP_Jail_Manager::MANUAL_JAIL,
+				'days' => $days,
+				'mode' => TFWP_Settings::mode(),
+			)
+		);
+
+		WP_CLI::success( sprintf( 'Banned %s for %d day(s). This address is 403d even in monitor mode.', $ip, $days ) );
 	}
 
 	/**

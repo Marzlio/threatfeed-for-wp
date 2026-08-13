@@ -19,6 +19,12 @@ class TFWP_Jail_Manager {
 	/** How long an expired ban is kept. */
 	const BAN_RETENTION = 604800; // 7 days
 
+	/** Jail name written by an administrator Block, not by a detector. */
+	const MANUAL_JAIL = 'manual';
+
+	/** Default length of a manual ban. */
+	const MANUAL_TTL = 604800; // 7 days
+
 	/**
 	 * How long a strike is remembered for escalation purposes.
 	 *
@@ -247,7 +253,12 @@ class TFWP_Jail_Manager {
 			return null;
 		}
 
-		if ( TFWP_Failsafe::is_allowlisted( $ip ) ) {
+		// Manual bans are issued by a logged-in administrator about some other
+		// address. is_allowlisted() also returns true for any manage_options
+		// caller, which would make every Block from the UI refuse. The IP
+		// allowlist still wins: never ban an address we have promised to let in.
+		$on_allowlist = TFWP_IP::in_ranges( $ip, TFWP_Settings::allowlist() );
+		if ( $on_allowlist || ( self::MANUAL_JAIL !== $jail && TFWP_Failsafe::is_allowlisted( $ip ) ) ) {
 			TFWP_Failsafe::log(
 				'ban_refused_allowlist',
 				array(
@@ -274,8 +285,12 @@ class TFWP_Jail_Manager {
 
 		$ttl = (int) $ttl;
 		if ( $ttl <= 0 ) {
-			$instance = self::jail( $jail );
-			$ttl      = $instance ? $instance->ban_ttl_for( $prior ) : 3600;
+			if ( self::MANUAL_JAIL === $jail ) {
+				$ttl = self::MANUAL_TTL;
+			} else {
+				$instance = self::jail( $jail );
+				$ttl      = $instance ? $instance->ban_ttl_for( $prior ) : 3600;
+			}
 		}
 
 		$now     = time();
@@ -316,7 +331,7 @@ class TFWP_Jail_Manager {
 		self::remember_strikes( $ip, max( $strikes, $prior + 1 ) );
 
 		TFWP_Failsafe::log(
-			'jail_ban',
+			self::MANUAL_JAIL === $jail ? 'manual_ban' : 'jail_ban',
 			array(
 				'ip'      => $ip,
 				'jail'    => $jail,

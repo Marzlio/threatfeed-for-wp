@@ -50,7 +50,7 @@ class TFWP_Reporter {
 	const STATE_OPTION = 'tfwp_report_state';
 
 	/** The categories the report API validates against. */
-	const CATEGORIES = array( 'login_fail', 'xmlrpc_abuse', 'path_scan', 'user_enum', 'rest_abuse' );
+	const CATEGORIES = array( 'login_fail', 'xmlrpc_abuse', 'path_scan', 'user_enum', 'rest_abuse', 'other' );
 
 	/** @var bool */
 	private static $booted = false;

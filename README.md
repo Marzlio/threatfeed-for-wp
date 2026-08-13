@@ -492,6 +492,7 @@ wp tfwp status [--format=]                          Everything: mode, kill switc
 wp tfwp lookup <ip> [--format=]                     Ask the API about an address; says cache or api
 wp tfwp check <ip> [--format=]                      Would this visitor be blocked, and why (no side effects)
 wp tfwp bans [--limit=] [--format=]                 Recent bans, newest first, lapsed ones included
+wp tfwp ban <ip> [--days=] [--reason=]              Ban an address now (403s even in monitor mode)
 wp tfwp unban <ip>                                  Lift a ban and clear its hits and strikes
 wp tfwp allowlist list|add|remove [<ip>]            Read or edit the never-blocked list
 wp tfwp report-flush [--limit=]                     Send the queued reports now
@@ -580,9 +581,10 @@ back on.
 
 ### The bans list is empty
 
-If the site is in monitor mode, that is correct and expected: no ban row is ever
-written. Look for `jail_would_ban` in the decision log to see what enforcement
-would have banned.
+If the site is in monitor mode, an empty list is usually correct: jail trips do
+not write ban rows. Look for `jail_would_ban` in the decision log to see what
+enforcement would have banned. A manual Block (`wp tfwp ban`, or the Block
+button on the status screen) still writes a row and 403s that address.
 
 ### The blocklist has no rows
 

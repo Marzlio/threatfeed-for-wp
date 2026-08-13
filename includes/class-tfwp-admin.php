@@ -11,9 +11,11 @@
  * Two states get special treatment because both look like a broken plugin and
  * neither is:
  *
- * - Monitor mode never writes a ban row, because the firewall reads that table
- *   directly and a row in it is a block. An empty ban list on a monitoring site
- *   is correct, so it is labelled rather than left to be interpreted.
+ * - Monitor mode never writes a ban row for a jail trip, because the firewall
+ *   reads that table directly and a row in it is a block. An empty ban list on a
+ *   monitoring site is usually correct, so it is labelled rather than left to be
+ *   interpreted. A manual Block is the exception: it writes a row and 403s even
+ *   in monitor mode.
  * - A wrong trusted-proxy configuration resolves every visitor to the proxy's
  *   own private address, which silently disables every jail. That produces
  *   jail_skipped_private in the decision log, and it is raised here as an admin
@@ -21,7 +23,7 @@
  *   healthy while doing nothing.
  *
  * Writes are hand-rolled forms rather than the settings API. Half the controls
- * are actions rather than options (sync now, unban, dry-run export), the jail
+ * are actions rather than options (sync now, block, unban, dry-run export), the jail
  * configuration is a nested array per jail, and one path that checks the
  * capability and the nonce for every write is easier to audit than a
  * register_setting call per field.
@@ -104,6 +106,11 @@ class TFWP_Admin {
 
 			case 'test_ip':
 				self::store_result( self::handle_test_ip() );
+				$screen = self::MENU_SLUG;
+				break;
+
+			case 'ban':
+				self::store_result( self::handle_ban() );
 				$screen = self::MENU_SLUG;
 				break;
 
@@ -369,6 +376,62 @@ class TFWP_Admin {
 		);
 	}
 
+	private static function handle_ban() {
+		$ip     = isset( $_POST['tfwp_ip'] ) ? trim( (string) wp_unslash( $_POST['tfwp_ip'] ) ) : ''; // phpcs:ignore WordPress.Security.NonceVerification.Missing
+		$reason = isset( $_POST['tfwp_reason'] ) ? sanitize_text_field( (string) wp_unslash( $_POST['tfwp_reason'] ) ) : ''; // phpcs:ignore WordPress.Security.NonceVerification.Missing
+		$days   = isset( $_POST['tfwp_days'] ) ? (int) $_POST['tfwp_days'] : 7; // phpcs:ignore WordPress.Security.NonceVerification.Missing
+		$days   = max( 1, min( 365, $days ) );
+
+		if ( ! TFWP_IP::is_valid( $ip ) ) {
+			return array( 'notices' => array( self::notice( 'error', 'That is not a valid IP address.' ) ) );
+		}
+
+		if ( TFWP_Failsafe::is_disabled() ) {
+			return array( 'notices' => array( self::notice( 'error', 'The kill switch is on, so nothing can be banned.' ) ) );
+		}
+
+		if ( TFWP_IP::in_ranges( $ip, TFWP_Settings::allowlist() ) ) {
+			return array( 'notices' => array( self::notice( 'error', sprintf( '%s is on the allowlist and cannot be banned. Remove it from the allowlist first.', $ip ) ) ) );
+		}
+
+		if ( ! TFWP_IP::is_public( $ip ) ) {
+			return array( 'notices' => array( self::notice( 'error', sprintf( '%s is private or reserved and cannot be banned. If that is a visitor, the proxy settings are wrong.', $ip ) ) ) );
+		}
+
+		if ( '' === $reason ) {
+			$reason = 'Manual ban';
+		}
+
+		$row = TFWP_Jail_Manager::ban( $ip, TFWP_Jail_Manager::MANUAL_JAIL, $reason, $days * DAY_IN_SECONDS );
+		if ( ! $row ) {
+			return array( 'notices' => array( self::notice( 'error', sprintf( 'Could not ban %s.', $ip ) ) ) );
+		}
+
+		TFWP_Reporter::queue(
+			$ip,
+			'other',
+			$reason,
+			array(
+				'jail' => TFWP_Jail_Manager::MANUAL_JAIL,
+				'days' => $days,
+				'mode' => TFWP_Settings::mode(),
+			)
+		);
+
+		return array(
+			'notices' => array(
+				self::notice(
+					'success',
+					sprintf(
+						'Banned %s for %s. This address is turned away with a 403 even while the site is in monitor mode.',
+						$ip,
+						self::duration( $days * DAY_IN_SECONDS )
+					)
+				),
+			),
+		);
+	}
+
 	private static function handle_unban() {
 		$ip = isset( $_POST['tfwp_ip'] ) ? trim( (string) wp_unslash( $_POST['tfwp_ip'] ) ) : ''; // phpcs:ignore WordPress.Security.NonceVerification.Missing
 
@@ -411,6 +474,7 @@ class TFWP_Admin {
 			'source'      => '',
 			'reason'      => '',
 			'retry_after' => 0,
+			'jail'        => '',
 			'mode'        => TFWP_Settings::mode(),
 			'outcome'     => 'Not a valid IP address.',
 		);
@@ -427,6 +491,7 @@ class TFWP_Admin {
 		$out['source']      = (string) $decision['source'];
 		$out['reason']      = (string) $decision['reason'];
 		$out['retry_after'] = (int) $decision['retry_after'];
+		$out['jail']        = isset( $decision['jail'] ) ? (string) $decision['jail'] : '';
 
 		if ( '' !== $out['disabled'] ) {
 			$out['outcome'] = sprintf( 'Allowed: the kill switch is active (%s), so nothing is enforced.', $out['disabled'] );
@@ -434,7 +499,7 @@ class TFWP_Admin {
 			$out['outcome'] = 'Allowed: the address is on the allowlist, which is checked before everything else.';
 		} elseif ( ! $out['block'] ) {
 			$out['outcome'] = 'Allowed: nothing matched.';
-		} elseif ( 'enforce' === $out['mode'] ) {
+		} elseif ( 'enforce' === $out['mode'] || ( 'local_ban' === $out['source'] && TFWP_Jail_Manager::MANUAL_JAIL === $out['jail'] ) ) {
 			$out['outcome'] = sprintf( 'Blocked (%s): %s', $out['source'], $out['reason'] );
 		} else {
 			$out['outcome'] = sprintf( 'Would be blocked (%s) but this site is in monitor mode: %s', $out['source'], $out['reason'] );
@@ -566,8 +631,8 @@ class TFWP_Admin {
 			echo '<div class="notice notice-success notice-large"><p style="font-size:1.1em"><strong>Enforcing.</strong> Matching requests are turned away with a 403.</p></div>';
 		} else {
 			echo '<div class="notice notice-warning notice-large"><p style="font-size:1.1em"><strong>Monitor mode.</strong> '
-				. 'Every decision is reached and recorded, and nothing is blocked. Jail trips appear in the decision log below as <code>jail_would_ban</code>; '
-				. 'the ban list stays empty on purpose, because the firewall reads that table directly and a row in it is a block.</p></div>';
+				. 'Every decision is reached and recorded, and jail trips do not write ban rows (look for <code>jail_would_ban</code> in the decision log). '
+				. 'A manual Block still writes a row and is turned away with a 403 even in this mode.</p></div>';
 		}
 
 		if ( ! TFWP_Install::table_exists( 'blocklist' ) ) {
@@ -600,6 +665,17 @@ class TFWP_Admin {
 		echo '<input type="text" id="tfwp_ip_test" name="tfwp_ip" value="" placeholder="203.0.113.10" class="regular-text" /> ';
 		submit_button( 'Check', 'secondary', 'submit', false );
 		echo '<p class="description">Answers "would this visitor be blocked, and why" without changing anything. Logged-in administrators are additionally never blocked.</p>';
+		echo '</form>';
+
+		echo '<form method="post" action="' . esc_url( self::page_url( self::MENU_SLUG ) ) . '">';
+		wp_nonce_field( self::NONCE . '_ban' );
+		echo '<input type="hidden" name="tfwp_action" value="ban" />';
+		echo '<label for="tfwp_ip_ban">Block an address</label><br />';
+		echo '<input type="text" id="tfwp_ip_ban" name="tfwp_ip" value="" placeholder="203.0.113.10" class="regular-text" /> ';
+		echo '<input type="number" name="tfwp_days" value="7" min="1" max="365" step="1" style="width:4.5em" title="Days" /> days ';
+		echo '<input type="text" name="tfwp_reason" value="" placeholder="Reason (optional)" class="regular-text" /> ';
+		submit_button( 'Block', 'secondary', 'submit', false );
+		echo '<p class="description">Writes a local ban and 403s that address even in monitor mode. Allowlisted and private addresses are refused. Queues an upstream report as category other.</p>';
 		echo '</form>';
 
 		echo '</div>';
@@ -707,9 +783,9 @@ class TFWP_Admin {
 			if ( $enforcing ) {
 				echo '<p>Nothing has been banned yet.</p>';
 			} else {
-				// The single most misread screen in the plugin.
-				echo '<p>Empty, and that is correct: in monitor mode no ban row is ever written. '
-					. 'Look for <code>jail_would_ban</code> in the decision log to see what enforcement would have banned.</p>';
+				echo '<p>Empty, and that is usually correct: in monitor mode jail trips do not write ban rows. '
+					. 'Look for <code>jail_would_ban</code> in the decision log to see what enforcement would have banned. '
+					. 'A manual Block still appears here.</p>';
 			}
 			return;
 		}

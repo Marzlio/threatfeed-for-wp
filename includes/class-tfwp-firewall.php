@@ -15,6 +15,8 @@
  *
  * In monitor mode the same decision is reached and recorded, then the request is
  * allowed through, so the log shows exactly what enforcement would have done.
+ * Manual bans (jail "manual") are the exception: they always 403, because an
+ * administrator who blocked an address by hand meant it.
  */
 
 if ( ! defined( 'ABSPATH' ) ) {
@@ -75,9 +77,13 @@ class TFWP_Firewall {
 
 		self::$decision = $decision;
 
-		if ( ! TFWP_Settings::is_enforcing() ) {
+		$manual = ( 'local_ban' === $decision['source'] && 'manual' === (string) $decision['jail'] );
+
+		if ( ! TFWP_Settings::is_enforcing() && ! $manual ) {
 			// Monitor mode. The point of the whole exercise: prove the address
 			// resolution and the sources are right before anyone gets turned away.
+			// Manual bans still 403: those rows exist because an administrator
+			// asked for them, not because a jail tripped.
 			TFWP_Failsafe::log(
 				'would-block',
 				array(
@@ -108,7 +114,7 @@ class TFWP_Firewall {
 	 * only honest way to answer "would this visitor be turned away?".
 	 *
 	 * @param string $ip
-	 * @return array {block:bool, source:string, reason:string, retry_after:int}
+	 * @return array {block:bool, source:string, reason:string, retry_after:int, jail:string}
 	 */
 	public static function evaluate( $ip ) {
 		$allow = array(
@@ -116,6 +122,7 @@ class TFWP_Firewall {
 			'source'      => '',
 			'reason'      => '',
 			'retry_after' => 0,
+			'jail'        => '',
 		);
 
 		if ( ! TFWP_IP::is_valid( $ip ) ) {
@@ -133,7 +140,8 @@ class TFWP_Firewall {
 					(string) $ban['jail'],
 					empty( $ban['reason'] ) ? '' : ': ' . (string) $ban['reason']
 				),
-				$remaining
+				$remaining,
+				(string) $ban['jail']
 			);
 		}
 
@@ -163,14 +171,16 @@ class TFWP_Firewall {
 	 * @param string $source
 	 * @param string $reason
 	 * @param int    $retry_after
+	 * @param string $jail
 	 * @return array
 	 */
-	private static function deny( $source, $reason, $retry_after ) {
+	private static function deny( $source, $reason, $retry_after, $jail = '' ) {
 		$decision = array(
 			'block'       => true,
 			'source'      => $source,
 			'reason'      => $reason,
 			'retry_after' => (int) $retry_after,
+			'jail'        => (string) $jail,
 		);
 
 		/**

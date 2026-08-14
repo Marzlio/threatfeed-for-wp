@@ -84,6 +84,16 @@ class TFWP_Sync {
 			return self::result( 'error', 'TFWP_API_URL and TFWP_API_KEY are not set in wp-config.php.', 0, $started );
 		}
 
+		// Do not block the sync: a self-hosted instance on a private network may
+		// speak plain HTTP on purpose. Record it so the operator can see the
+		// feed is being fetched in the clear.
+		if ( 0 !== strpos( TFWP_Settings::api_url(), 'https://' ) ) {
+			TFWP_Failsafe::log(
+				'sync_insecure_url',
+				array( 'note' => 'TFWP_API_URL does not start with https://; the feed will be fetched in the clear.' )
+			);
+		}
+
 		// The lock applies to a forced run too. Two runs share one staging table
 		// and, before this was fixed, one download path: the one that imported
 		// first read whatever the other had streamed so far and swapped a partial
@@ -196,6 +206,13 @@ class TFWP_Sync {
 		$skipped  = 0;
 		$first    = true;
 
+		// Same idea as TFWP_Export::DEFAULT_MIN_PREFIX_*: a single poisoned or
+		// corrupted feed row describing 0.0.0.0/0 becomes a range query that
+		// matches every visitor. Refusing loses coverage, which is recoverable;
+		// importing takes the site offline, which is not.
+		$min_v4 = (int) apply_filters( 'tfwp_import_min_prefix_v4', 8 );
+		$min_v6 = (int) apply_filters( 'tfwp_import_min_prefix_v6', 20 );
+
 		while ( false !== ( $line = fgets( $handle ) ) ) { // phpcs:ignore WordPress.WP.AlternativeFunctions
 			if ( $first ) {
 				$line  = preg_replace( '/^\xEF\xBB\xBF/', '', $line );
@@ -205,6 +222,15 @@ class TFWP_Sync {
 			$value = self::parse_line( $line );
 			if ( '' === $value ) {
 				continue;
+			}
+
+			$prefix = TFWP_IP::prefix_of( $value );
+			if ( null !== $prefix ) {
+				$floor = ( false !== strpos( $value, '.' ) ) ? $min_v4 : $min_v6;
+				if ( $prefix < $floor ) {
+					++$skipped;
+					continue;
+				}
 			}
 
 			$bounds = TFWP_IP::bounds( $value );

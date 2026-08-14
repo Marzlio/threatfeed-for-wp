@@ -70,15 +70,11 @@ class TFWP_IP {
 			}
 		}
 
-		// Every hop was a trusted proxy, which happens when the CDN and the origin
-		// proxy are both listed. Take the leftmost valid entry.
-		foreach ( $chain as $candidate ) {
-			if ( self::is_valid( $candidate ) ) {
-				self::$resolved = $candidate;
-				return self::$resolved;
-			}
-		}
-
+		// Every hop was a trusted proxy. The earliest hop we can still vouch for
+		// is the socket peer itself; anything further left was written by an
+		// untrusted party. Taking the leftmost entry here would let a client
+		// whose real address sits inside an overly broad trusted range pick the
+		// address we hold responsible.
 		self::$resolved = $remote;
 		return self::$resolved;
 	}
@@ -130,13 +126,48 @@ class TFWP_IP {
 
 	/**
 	 * Routable on the public internet, so worth reporting upstream.
+	 *
+	 * IPv4-mapped IPv6 is judged as its IPv4 equivalent. PHP's
+	 * FILTER_FLAG_NO_PRIV_RANGE does not unmap ::ffff:x.x.x.x, so without
+	 * this a private address written in mapped form would pass — even though
+	 * to_binary() stores both forms as the same 16 bytes and a ban on one
+	 * would match the other.
 	 */
 	public static function is_public( $ip ) {
+		$ip = self::unmap_v4( $ip );
 		return false !== filter_var(
 			$ip,
 			FILTER_VALIDATE_IP,
 			FILTER_FLAG_NO_PRIV_RANGE | FILTER_FLAG_NO_RES_RANGE
 		);
+	}
+
+	/**
+	 * Collapse IPv4-mapped IPv6 back to a dotted quad.
+	 *
+	 * ::ffff:10.0.0.1 and 10.0.0.1 are the same host. filter_var does not
+	 * know that, so callers that care about "is this routable" have to
+	 * unmap first. Storage is left alone: to_binary() already maps both
+	 * forms into the same 16 bytes.
+	 *
+	 * @param string $ip
+	 * @return string
+	 */
+	private static function unmap_v4( $ip ) {
+		if ( ! is_string( $ip ) || '' === $ip ) {
+			return $ip;
+		}
+
+		$packed = @inet_pton( $ip );
+		if ( false === $packed || 16 !== strlen( $packed ) ) {
+			return $ip;
+		}
+		if ( 0 !== strncmp( $packed, self::V4_PREFIX, 12 ) ) {
+			return $ip;
+		}
+
+		$v4 = @inet_ntop( substr( $packed, 12 ) );
+		return ( false === $v4 ) ? $ip : $v4;
 	}
 
 	/**
@@ -218,6 +249,34 @@ class TFWP_IP {
 		$bits = $is_v4 ? ( 96 + $prefix ) : $prefix;
 
 		return array( self::apply_mask( $bin, $bits, false ), self::apply_mask( $bin, $bits, true ) );
+	}
+
+	/**
+	 * Integer prefix of a CIDR string, or null for a bare address / unparseable input.
+	 *
+	 * Does not validate the network part — bounds() already does that. Used by
+	 * import to refuse over-broad blocks before they become range queries.
+	 *
+	 * @param string $value
+	 * @return int|null
+	 */
+	public static function prefix_of( $value ) {
+		if ( ! is_string( $value ) ) {
+			return null;
+		}
+
+		$value = trim( $value );
+		$slash = strpos( $value, '/' );
+		if ( false === $slash ) {
+			return null;
+		}
+
+		$prefix = substr( $value, $slash + 1 );
+		if ( ! is_numeric( $prefix ) ) {
+			return null;
+		}
+
+		return (int) $prefix;
 	}
 
 	/**

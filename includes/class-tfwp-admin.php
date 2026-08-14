@@ -134,6 +134,11 @@ class TFWP_Admin {
 				$screen = self::MENU_SLUG;
 				break;
 
+			case 'check_update':
+				self::store_result( self::handle_check_update() );
+				$screen = self::MENU_SLUG;
+				break;
+
 			case 'clear_log':
 				TFWP_Failsafe::clear_log();
 				self::store_result( self::result( 'success', 'The decision log has been cleared.' ) );
@@ -313,6 +318,46 @@ class TFWP_Admin {
 				'Status'   => $run['status'],
 				'Ranges'   => number_format_i18n( (int) $run['rows'] ),
 				'Duration' => sprintf( '%.2f s', (float) $run['duration'] ),
+			),
+		);
+	}
+
+	private static function handle_check_update() {
+		$status = TFWP_Updater::check_now();
+
+		if ( $status['disabled'] ) {
+			return array(
+				'notices' => array( self::notice( 'warning', 'Plugin update checks are disabled by TFWP_DISABLE_UPDATES.' ) ),
+			);
+		}
+
+		if ( '' !== $status['error'] && '' === $status['latest'] ) {
+			return array(
+				'notices' => array( self::notice( 'error', 'GitHub could not be reached: ' . $status['error'] ) ),
+			);
+		}
+
+		if ( $status['newer'] ) {
+			return array(
+				'notices' => array(
+					self::notice(
+						'success',
+						sprintf(
+							'Version %s is available (installed %s). Install it from Plugins or Dashboard → Updates.',
+							$status['latest'],
+							$status['installed']
+						)
+					),
+				),
+			);
+		}
+
+		return array(
+			'notices' => array(
+				self::notice(
+					'success',
+					sprintf( 'Already on the latest GitHub release (%s).', $status['installed'] )
+				),
 			),
 		);
 	}
@@ -687,6 +732,7 @@ class TFWP_Admin {
 
 		self::render_result();
 		self::section_mode();
+		self::section_updates();
 		self::section_actions();
 		self::section_sync();
 		self::section_jails();
@@ -723,6 +769,36 @@ class TFWP_Admin {
 		}
 	}
 
+	private static function section_updates() {
+		$status = TFWP_Updater::status();
+
+		if ( $status['disabled'] ) {
+			$state = 'disabled by TFWP_DISABLE_UPDATES';
+		} elseif ( $status['newer'] ) {
+			$state = 'update available';
+		} elseif ( '' !== $status['latest'] ) {
+			$state = 'up to date';
+		} else {
+			$state = 'GitHub has not been checked yet';
+		}
+
+		$rows = array(
+			'Installed'       => $status['installed'],
+			'GitHub latest'   => ( '' === $status['latest'] ) ? 'unknown' : $status['latest'],
+			'Update state'    => $state,
+			'Release channel' => 'https://github.com/Marzlio/threatfeed-for-wp/releases',
+		);
+
+		echo '<h2>Plugin updates</h2>';
+		self::kv_table( $rows );
+
+		if ( '' !== $status['error'] ) {
+			echo '<p><strong>Last GitHub error:</strong> ' . esc_html( $status['error'] ) . '</p>';
+		}
+
+		echo '<p class="description">Updates come from the public GitHub Release zip, not wordpress.org. A new version appears only after that repo is tagged; a commit on its own is not enough.</p>';
+	}
+
 	private static function section_actions() {
 		echo '<h2>Operations</h2>';
 		echo '<div style="display:flex;flex-wrap:wrap;gap:2em">';
@@ -732,6 +808,13 @@ class TFWP_Admin {
 		echo '<input type="hidden" name="tfwp_action" value="sync_now" />';
 		submit_button( 'Sync now', 'primary', 'submit', false );
 		echo '<p class="description">Downloads the feed and rebuilds the blocklist. Ignores the stored ETag.</p>';
+		echo '</form>';
+
+		echo '<form method="post" action="' . esc_url( self::page_url( self::MENU_SLUG ) ) . '">';
+		wp_nonce_field( self::NONCE . '_check_update' );
+		echo '<input type="hidden" name="tfwp_action" value="check_update" />';
+		submit_button( 'Check for plugin update', 'secondary', 'submit', false );
+		echo '<p class="description">Asks GitHub Releases for a newer threatfeed-wp.zip and refreshes the Plugins screen offer. Does not install it.</p>';
 		echo '</form>';
 
 		echo '<form method="post" action="' . esc_url( self::page_url( self::MENU_SLUG ) ) . '">';

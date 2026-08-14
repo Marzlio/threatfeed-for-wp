@@ -2,7 +2,7 @@
 /**
  * Plugin Name: Threatfeed WP Loader
  * Description: Runs the Threatfeed firewall before regular plugins load. Copy this file into wp-content/mu-plugins/ (optional).
- * Version:     0.1.5
+ * Version:     0.1.6
  *
  * Optional. Without it the firewall runs on plugins_loaded, which is early
  * enough for almost everything. With it a blocked request is turned away before

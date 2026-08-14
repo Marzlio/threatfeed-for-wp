@@ -26,13 +26,31 @@ class TFWP_Updater {
 	const SLUG        = 'threatfeed-wp';
 	const ZIP_NAME    = 'threatfeed-wp.zip';
 	const CACHE_KEY   = 'tfwp_github_release';
-	const CACHE_TTL   = 43200; // 12 hours
+	const ERROR_KEY   = 'tfwp_github_release_error';
+	const CACHE_TTL   = 43200; // 12 hours — page-view reads only
 	const API_TIMEOUT = 15;
+
+	/**
+	 * Release fetched during this request, so the hostname filter and pre_set
+	 * share one GitHub round trip.
+	 *
+	 * @var array{version:string,zip:string,url:string,body:string}|null
+	 */
+	private static $memo = null;
+
+	/** @var bool */
+	private static $memo_set = false;
 
 	public static function boot() {
 		if ( defined( 'TFWP_DISABLE_UPDATES' ) && TFWP_DISABLE_UPDATES ) {
 			return;
 		}
+
+		// WordPress 5.8+ official path for plugins with an Update URI. Without
+		// this, wp_update_plugins() asks github.com, gets false, and never
+		// records an offer of its own. pre_set below is the fallback for when
+		// the wordpress.org request fails and that loop never runs.
+		add_filter( 'update_plugins_github.com', array( __CLASS__, 'offer' ), 10, 4 );
 
 		// pre_set runs during a real update check and may call GitHub.
 		add_filter( 'pre_set_site_transient_update_plugins', array( __CLASS__, 'inject' ) );
@@ -41,6 +59,77 @@ class TFWP_Updater {
 		add_filter( 'site_transient_update_plugins', array( __CLASS__, 'inject_on_read' ) );
 		add_filter( 'plugins_api', array( __CLASS__, 'information' ), 10, 3 );
 		add_filter( 'upgrader_source_selection', array( __CLASS__, 'fix_source_dir' ), 10, 4 );
+	}
+
+	/**
+	 * Installed vs GitHub latest, for the status screen.
+	 *
+	 * @return array{installed:string,latest:string,newer:bool,error:string,disabled:bool}
+	 */
+	public static function status() {
+		$cached = get_site_transient( self::CACHE_KEY );
+		$error  = get_site_transient( self::ERROR_KEY );
+		$latest = ( is_array( $cached ) && isset( $cached['version'] ) ) ? (string) $cached['version'] : '';
+
+		return array(
+			'installed' => TFWP_VERSION,
+			'latest'    => $latest,
+			'newer'     => ( '' !== $latest && version_compare( $latest, TFWP_VERSION, '>' ) ),
+			'error'     => is_string( $error ) ? $error : '',
+			'disabled'  => defined( 'TFWP_DISABLE_UPDATES' ) && TFWP_DISABLE_UPDATES,
+		);
+	}
+
+	/**
+	 * Drop the GitHub cache and run WordPress's plugin update check.
+	 *
+	 * @return array
+	 */
+	public static function check_now() {
+		self::$memo     = null;
+		self::$memo_set = false;
+		delete_site_transient( self::CACHE_KEY );
+		delete_site_transient( self::ERROR_KEY );
+		wp_update_plugins();
+		return self::status();
+	}
+
+	/**
+	 * Official Update URI response. WordPress requires a `version` field here
+	 * (it copies that onto `new_version` itself). Returning `new_version` only
+	 * is ignored and the plugin stays off the updates list.
+	 *
+	 * @param array|false $update
+	 * @param array       $plugin_data
+	 * @param string      $plugin_file
+	 * @param string[]    $locales
+	 * @return array|false
+	 */
+	public static function offer( $update, $plugin_data, $plugin_file, $locales = array() ) {
+		unset( $locales );
+
+		if ( plugin_basename( TFWP_FILE ) !== $plugin_file ) {
+			return $update;
+		}
+		if ( ! empty( $update ) ) {
+			return $update;
+		}
+
+		$release = self::latest( true );
+		if ( ! $release ) {
+			return false;
+		}
+
+		return array(
+			'id'           => isset( $plugin_data['UpdateURI'] ) ? (string) $plugin_data['UpdateURI'] : ( 'https://github.com/' . self::REPO ),
+			'slug'         => self::SLUG,
+			'plugin'       => $plugin_file,
+			'version'      => $release['version'],
+			'url'          => $release['url'],
+			'package'      => $release['zip'],
+			'requires'     => '5.8',
+			'requires_php' => '7.4',
+		);
 	}
 
 	/**
@@ -85,13 +174,27 @@ class TFWP_Updater {
 
 		$plugin  = plugin_basename( TFWP_FILE );
 		$release = self::latest( $network );
-		$newer   = $release && version_compare( $release['version'], TFWP_VERSION, '>' );
 
-		if ( $newer ) {
+		if ( ! $release ) {
+			// A cold cache on a page view must not hide an update that a real
+			// check already stored. Only plant a placeholder when WordPress
+			// has never heard of this plugin, so the auto-update toggle appears.
+			if ( ! $network ) {
+				if ( ! isset( $transient->response[ $plugin ] ) && ! isset( $transient->no_update[ $plugin ] ) ) {
+					$transient->no_update[ $plugin ] = self::placeholder();
+				}
+				return $transient;
+			}
+			$transient->no_update[ $plugin ] = self::placeholder();
+			unset( $transient->response[ $plugin ] );
+			return $transient;
+		}
+
+		if ( version_compare( $release['version'], TFWP_VERSION, '>' ) ) {
 			$transient->response[ $plugin ] = self::item( $release );
 			unset( $transient->no_update[ $plugin ] );
 		} else {
-			$transient->no_update[ $plugin ] = $release ? self::item( $release ) : self::placeholder();
+			$transient->no_update[ $plugin ] = self::item( $release );
 			unset( $transient->response[ $plugin ] );
 		}
 
@@ -176,15 +279,38 @@ class TFWP_Updater {
 	 * @return array{version:string,zip:string,url:string,body:string}|null
 	 */
 	private static function latest( $network ) {
-		$force  = $network && isset( $_GET['force-check'] ); // phpcs:ignore WordPress.Security.NonceVerification.Recommended
-		$cached = get_site_transient( self::CACHE_KEY );
-		if ( ! $force && is_array( $cached ) && isset( $cached['version'], $cached['zip'] ) ) {
-			return $cached;
-		}
-		if ( ! $network ) {
-			return is_array( $cached ) && isset( $cached['version'], $cached['zip'] ) ? $cached : null;
+		if ( self::$memo_set ) {
+			return self::$memo;
 		}
 
+		$cached = get_site_transient( self::CACHE_KEY );
+		$have   = is_array( $cached ) && isset( $cached['version'], $cached['zip'] );
+
+		// Page views must not hit GitHub. A real update check must: cron never
+		// sends force-check=1, so treating the 12-hour cache as authoritative
+		// here hid every release published after the last fetch.
+		if ( ! $network ) {
+			return $have ? $cached : null;
+		}
+
+		$fetched = self::fetch();
+		if ( $fetched ) {
+			self::$memo     = $fetched;
+			self::$memo_set = true;
+			set_site_transient( self::CACHE_KEY, $fetched, self::CACHE_TTL );
+			delete_site_transient( self::ERROR_KEY );
+			return $fetched;
+		}
+
+		self::$memo     = $have ? $cached : null;
+		self::$memo_set = true;
+		return self::$memo;
+	}
+
+	/**
+	 * @return array{version:string,zip:string,url:string,body:string}|null
+	 */
+	private static function fetch() {
 		$response = wp_safe_remote_get(
 			'https://api.github.com/repos/' . self::REPO . '/releases/latest',
 			array(
@@ -197,17 +323,20 @@ class TFWP_Updater {
 		);
 
 		if ( is_wp_error( $response ) ) {
-			return is_array( $cached ) ? $cached : null;
+			self::remember_error( $response->get_error_message() );
+			return null;
 		}
 
 		$code = (int) wp_remote_retrieve_response_code( $response );
 		if ( 200 !== $code ) {
-			return is_array( $cached ) ? $cached : null;
+			self::remember_error( sprintf( 'GitHub releases API returned HTTP %d.', $code ) );
+			return null;
 		}
 
 		$body = json_decode( wp_remote_retrieve_body( $response ), true );
 		if ( ! is_array( $body ) || empty( $body['tag_name'] ) || empty( $body['assets'] ) || ! is_array( $body['assets'] ) ) {
-			return is_array( $cached ) ? $cached : null;
+			self::remember_error( 'GitHub latest release had no tag or assets.' );
+			return null;
 		}
 
 		$zip = '';
@@ -221,18 +350,20 @@ class TFWP_Updater {
 			}
 		}
 		if ( '' === $zip ) {
-			return is_array( $cached ) ? $cached : null;
+			self::remember_error( 'Latest GitHub release has no ' . self::ZIP_NAME . ' asset.' );
+			return null;
 		}
 
-		$release = array(
+		return array(
 			'version' => ltrim( (string) $body['tag_name'], 'v' ),
 			'zip'     => $zip,
 			'url'     => isset( $body['html_url'] ) ? (string) $body['html_url'] : 'https://github.com/' . self::REPO . '/releases',
 			'body'    => isset( $body['body'] ) ? (string) $body['body'] : '',
 		);
+	}
 
-		set_site_transient( self::CACHE_KEY, $release, self::CACHE_TTL );
-		return $release;
+	private static function remember_error( $message ) {
+		set_site_transient( self::ERROR_KEY, (string) $message, self::CACHE_TTL );
 	}
 
 	/**
@@ -246,6 +377,7 @@ class TFWP_Updater {
 			'slug'         => self::SLUG,
 			'plugin'       => $plugin,
 			'new_version'  => $release['version'],
+			'version'      => $release['version'],
 			'url'          => $release['url'],
 			'package'      => $release['zip'],
 			'requires'     => '5.8',

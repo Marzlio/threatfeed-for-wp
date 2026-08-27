@@ -47,6 +47,14 @@ class TFWP_Reporter {
 	/** A report nobody has managed to send in a week is no longer news. */
 	const MAX_AGE = 604800;
 
+	/** Do not run a shutdown flush more often than this (seconds). */
+	const SHUTDOWN_FLUSH_INTERVAL = 300;
+
+	/** Cap shutdown flushes so a busy site does not POST on every page view. */
+	const SHUTDOWN_BATCH = 50;
+
+	const SHUTDOWN_FLUSH_LOCK = 'tfwp_report_shutdown_flush';
+
 	const STATE_OPTION = 'tfwp_report_state';
 
 	/** The categories the report API validates against. */
@@ -63,6 +71,7 @@ class TFWP_Reporter {
 
 		add_action( self::FLUSH_HOOK, array( __CLASS__, 'flush' ) );
 		add_action( self::CLEANUP_HOOK, array( __CLASS__, 'prune' ) );
+		add_action( 'shutdown', array( __CLASS__, 'maybe_flush_on_shutdown' ), 999 );
 
 		self::ensure_scheduled();
 	}
@@ -176,6 +185,25 @@ class TFWP_Reporter {
 		);
 
 		return is_array( $rows ) ? $rows : array();
+	}
+
+	/**
+	 * Oldest unsent queue row age in seconds, or null when the queue is empty.
+	 *
+	 * @return int|null
+	 */
+	public static function oldest_pending_age() {
+		global $wpdb;
+
+		$table = TFWP_Install::table( 'report_queue' );
+
+		// phpcs:ignore WordPress.DB.DirectDatabaseQuery, WordPress.DB.PreparedSQL.InterpolatedNotPrepared
+		$created = $wpdb->get_var( "SELECT MIN(created_at) FROM {$table} WHERE sent_at = 0" );
+		if ( null === $created || '' === $created ) {
+			return null;
+		}
+
+		return max( 0, time() - (int) $created );
 	}
 
 	/* ----------------------------------------------------------------- flush */
@@ -358,6 +386,38 @@ class TFWP_Reporter {
 		}
 
 		return $result;
+	}
+
+	/**
+	 * Nudge reporting on low-traffic sites where WP-Cron may never run.
+	 *
+	 * Skipped during cron (the scheduled flush owns that path) and throttled so
+	 * a queue backlog cannot turn every page view into an API round trip.
+	 */
+	public static function maybe_flush_on_shutdown() {
+		if ( ( defined( 'DOING_CRON' ) && DOING_CRON ) || wp_installing() ) {
+			return;
+		}
+		if ( ! apply_filters( 'tfwp_report_shutdown_flush', true ) ) {
+			return;
+		}
+		if ( ! self::is_enabled() || TFWP_API::breaker_open( 'report' ) ) {
+			return;
+		}
+		if ( self::queue_size() < 1 ) {
+			return;
+		}
+
+		$last_flush = (int) get_transient( self::SHUTDOWN_FLUSH_LOCK );
+		if ( $last_flush > 0 && ( time() - $last_flush ) < self::SHUTDOWN_FLUSH_INTERVAL ) {
+			return;
+		}
+
+		$batch = (int) apply_filters( 'tfwp_report_shutdown_batch', self::SHUTDOWN_BATCH );
+		$batch = max( 1, min( self::MAX_BATCH, $batch ) );
+
+		set_transient( self::SHUTDOWN_FLUSH_LOCK, time(), self::SHUTDOWN_FLUSH_INTERVAL );
+		self::flush( $batch );
 	}
 
 	/**
@@ -564,5 +624,11 @@ class TFWP_Reporter {
 		// suppress this every time. With it, the priority flushes dedupe against
 		// each other instead, which is exactly the throttle wanted here.
 		wp_schedule_single_event( time() + 60, self::FLUSH_HOOK, array( self::MAX_BATCH ) );
+
+		// Low-traffic sites may not get another HTTP request for hours; nudge
+		// WP-Cron when it is enabled so the priority flush actually runs.
+		if ( ! ( defined( 'DISABLE_WP_CRON' ) && DISABLE_WP_CRON ) && function_exists( 'spawn_cron' ) ) {
+			spawn_cron( time() );
+		}
 	}
 }

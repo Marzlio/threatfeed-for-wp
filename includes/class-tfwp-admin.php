@@ -671,6 +671,57 @@ class TFWP_Admin {
 				)
 			);
 		}
+
+		$report_notice = self::report_health_notice();
+		if ( null !== $report_notice ) {
+			self::print_notice( 'warning', $report_notice );
+		}
+	}
+
+	/**
+	 * Reporting looks healthy on paper but the queue or last success says otherwise.
+	 *
+	 * @return string|null
+	 */
+	private static function report_health_notice() {
+		if ( ! TFWP_Reporter::is_enabled() ) {
+			return null;
+		}
+
+		$queue = TFWP_Reporter::queue_size();
+		if ( $queue > 0 ) {
+			$age = TFWP_Reporter::oldest_pending_age();
+			if ( null !== $age && $age >= HOUR_IN_SECONDS ) {
+				return sprintf(
+					'%d attacker report(s) have been queued for %s without reaching Threatfeed. WP-Cron may not be running: use Threatfeed → Status → Send queued now, or add a system cron entry for `wp tfwp report-flush`.',
+					$queue,
+					self::duration( $age )
+				);
+			}
+		}
+
+		$counts = TFWP_Jail_Manager::counts();
+		$state  = TFWP_Reporter::state();
+		$now    = time();
+
+		if ( (int) $counts['events_24h'] > 0 ) {
+			$last_success = (int) $state['last_success'];
+			if ( $last_success > 0 && ( $now - $last_success ) > ( 7 * DAY_IN_SECONDS ) ) {
+				return 'Jails recorded hits in the last 24 hours, but nothing has been reported upstream successfully in over a week. Check the Reporting section on the Status page, the circuit breaker, and TFWP_TRUSTED_PROXIES.';
+			}
+			if ( 0 === $last_success && (int) $state['last_run'] > 0 && ( $now - (int) $state['last_run'] ) > DAY_IN_SECONDS ) {
+				return 'Reporting flush attempts are running but none have succeeded yet. Open Threatfeed → Status and read the last error under Reporting.';
+			}
+		}
+
+		if ( defined( 'DISABLE_WP_CRON' ) && DISABLE_WP_CRON && $queue > 0 ) {
+			return sprintf(
+				'WP-Cron is disabled and %d report(s) are waiting in the queue. Schedule `wp tfwp report-flush` from system cron.',
+				$queue
+			);
+		}
+
+		return null;
 	}
 
 	/**
@@ -1006,6 +1057,24 @@ class TFWP_Admin {
 
 		if ( '' !== (string) $state['last_error'] ) {
 			echo '<p><strong>Last error:</strong> ' . esc_html( (string) $state['last_error'] ) . '</p>';
+		}
+
+		$queue_size = TFWP_Reporter::queue_size();
+		if ( $queue_size > 0 ) {
+			$age = TFWP_Reporter::oldest_pending_age();
+			echo '<div class="notice notice-warning inline"><p>'
+				. esc_html(
+					sprintf(
+						'%d address(es) waiting to be reported%s. Use Send queued now if WP-Cron is slow.',
+						$queue_size,
+						null === $age ? '' : ' (oldest ' . self::duration( $age ) . ')'
+					)
+				)
+				. '</p></div>';
+		}
+
+		if ( defined( 'DISABLE_WP_CRON' ) && DISABLE_WP_CRON ) {
+			echo '<p class="description">WP-Cron is disabled: schedule <code>wp tfwp report-flush</code> from system cron, or rely on the shutdown flush when traffic hits the site.</p>';
 		}
 
 		// A flush that sent rows the API then threw away looks like success

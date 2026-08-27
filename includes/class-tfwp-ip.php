@@ -70,11 +70,9 @@ class TFWP_IP {
 			}
 		}
 
-		// Every hop was a trusted proxy. The earliest hop we can still vouch for
-		// is the socket peer itself; anything further left was written by an
-		// untrusted party. Taking the leftmost entry here would let a client
-		// whose real address sits inside an overly broad trusted range pick the
-		// address we hold responsible.
+		// Every hop was a trusted proxy — including the leftmost, which an
+		// attacker can write when the trusted list is too broad (e.g. 0.0.0.0/0).
+		// The socket peer is the only address we did not take on faith from a header.
 		self::$resolved = $remote;
 		return self::$resolved;
 	}
@@ -126,12 +124,6 @@ class TFWP_IP {
 
 	/**
 	 * Routable on the public internet, so worth reporting upstream.
-	 *
-	 * IPv4-mapped IPv6 is judged as its IPv4 equivalent. PHP's
-	 * FILTER_FLAG_NO_PRIV_RANGE does not unmap ::ffff:x.x.x.x, so without
-	 * this a private address written in mapped form would pass — even though
-	 * to_binary() stores both forms as the same 16 bytes and a ban on one
-	 * would match the other.
 	 */
 	public static function is_public( $ip ) {
 		$ip = self::unmap_v4( $ip );
@@ -147,8 +139,7 @@ class TFWP_IP {
 	 *
 	 * ::ffff:10.0.0.1 and 10.0.0.1 are the same host. filter_var does not
 	 * know that, so callers that care about "is this routable" have to
-	 * unmap first. Storage is left alone: to_binary() already maps both
-	 * forms into the same 16 bytes.
+	 * unmap first.
 	 *
 	 * @param string $ip
 	 * @return string
@@ -253,9 +244,6 @@ class TFWP_IP {
 
 	/**
 	 * Integer prefix of a CIDR string, or null for a bare address / unparseable input.
-	 *
-	 * Does not validate the network part — bounds() already does that. Used by
-	 * import to refuse over-broad blocks before they become range queries.
 	 *
 	 * @param string $value
 	 * @return int|null

@@ -101,6 +101,7 @@ they liked.
 | `TFWP_TRUSTED_PROXIES` | no | comma-separated string or array of addresses/CIDRs | Peers permitted to declare the client address. Empty means the socket peer *is* the client. |
 | `TFWP_CLIENT_IP_HEADER` | no | header name | The forwarded header to read, consulted only when the peer is a trusted proxy. `-` and case are normalised, so `CF-Connecting-IP` and `HTTP_CF_CONNECTING_IP` both work. |
 | `TFWP_ALLOWLIST` | no | comma-separated string or array of addresses/CIDRs | Addresses that are never blocked, merged with the list in the admin screen and not editable from it. |
+| `TFWP_REPORT_ALERT_TO` | no | email, or comma-separated list | After a report flush, mail a digest of accepted / rejected / failed IPs. Off unless set. Uses `wp_mail()`; a jail trip alone does not send mail. |
 | `TFWP_EXPORT_NGINX_PATH` | no | absolute path | Where the nginx `deny` include is written. Overrides the setting, so a database write cannot choose the destination of a file the plugin creates. |
 | `TFWP_CF_API_TOKEN` | no | string | Cloudflare API token with rules-list write permission. Required for the Cloudflare export target. |
 | `TFWP_CF_ACCOUNT_ID` | no | string | Cloudflare account id. Required for the Cloudflare export target. |

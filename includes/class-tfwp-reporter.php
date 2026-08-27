@@ -337,6 +337,7 @@ class TFWP_Reporter {
 				)
 			);
 
+			self::notify_flush( $result, $items, $response );
 			return $result;
 		}
 
@@ -385,7 +386,148 @@ class TFWP_Reporter {
 			);
 		}
 
+		self::notify_flush( $result, $items, $response );
 		return $result;
+	}
+
+	/**
+	 * Addresses that receive a flush digest, or an empty list when alerts are off.
+	 *
+	 * @return string[]
+	 */
+	public static function alert_recipients() {
+		$raw = '';
+		if ( defined( 'TFWP_REPORT_ALERT_TO' ) && TFWP_REPORT_ALERT_TO ) {
+			$raw = (string) TFWP_REPORT_ALERT_TO;
+		}
+
+		$raw   = (string) apply_filters( 'tfwp_report_alert_to', $raw );
+		$found = array();
+		foreach ( preg_split( '/[\s,;]+/', $raw ) as $candidate ) {
+			$candidate = trim( $candidate );
+			if ( '' !== $candidate && is_email( $candidate ) ) {
+				$found[] = $candidate;
+			}
+		}
+
+		return array_values( array_unique( $found ) );
+	}
+
+	/**
+	 * Subject and body for a flush that actually talked to the API.
+	 *
+	 * @param string     $host
+	 * @param string     $version
+	 * @param array      $result   flush() counters
+	 * @param array      $items    payload that was posted
+	 * @param array|null $response decoded API body, or null on transport failure
+	 * @return array{subject:string,body:string}|null
+	 */
+	public static function compose_flush_alert( $host, $version, array $result, array $items, $response ) {
+		$host    = (string) $host;
+		$version = (string) $version;
+		$failed  = (int) ( $result['failed'] ?? 0 );
+		$error   = (string) ( $result['error'] ?? '' );
+		$accepted = is_array( $response ) && isset( $response['accepted'] ) ? (int) $response['accepted'] : 0;
+		$rejected = is_array( $response ) && isset( $response['rejected'] ) ? (int) $response['rejected'] : (int) ( $result['rejected'] ?? 0 );
+
+		if ( $failed > 0 || '' !== $error ) {
+			$kind = 'flush failed';
+		} elseif ( $accepted < 1 && $rejected > 0 ) {
+			$kind = 'flush rejected';
+		} elseif ( $accepted > 0 ) {
+			$kind = 'submitted';
+		} else {
+			return null;
+		}
+
+		$lines   = array();
+		$lines[] = sprintf( 'Site: %s', $host );
+		$lines[] = sprintf( 'Plugin: threatfeed-wp/%s', $version );
+		$lines[] = sprintf( 'Outcome: %s', $kind );
+		$lines[] = sprintf(
+			'Accepted: %d  Rejected: %d  Failed: %d',
+			$accepted,
+			$rejected,
+			$failed
+		);
+		if ( '' !== $error ) {
+			$lines[] = 'Error: ' . $error;
+		}
+
+		$lines[] = '';
+		$lines[] = 'Addresses in this flush:';
+		foreach ( array_slice( $items, 0, 50 ) as $item ) {
+			if ( ! is_array( $item ) ) {
+				continue;
+			}
+			$lines[] = sprintf(
+				'- %s  %s  %s',
+				isset( $item['value'] ) ? (string) $item['value'] : 'unknown',
+				isset( $item['category'] ) ? (string) $item['category'] : 'other',
+				isset( $item['reason'] ) ? (string) $item['reason'] : ''
+			);
+		}
+
+		if ( is_array( $response ) && ! empty( $response['rejected_details'] ) && is_array( $response['rejected_details'] ) ) {
+			$lines[] = '';
+			$lines[] = 'Rejected by Threatfeed:';
+			foreach ( array_slice( $response['rejected_details'], 0, 20 ) as $row ) {
+				if ( ! is_array( $row ) ) {
+					continue;
+				}
+				$lines[] = sprintf(
+					'- %s: %s',
+					isset( $row['value'] ) ? (string) $row['value'] : 'unknown',
+					isset( $row['reason'] ) ? (string) $row['reason'] : 'no reason given'
+				);
+			}
+		}
+
+		$lines[] = '';
+		$lines[] = 'A jail trip queues an address; this mail is sent only after the plugin POSTs /api/client/report.';
+
+		$count = $accepted > 0 ? $accepted : ( $rejected > 0 ? $rejected : $failed );
+		if ( 'submitted' === $kind ) {
+			$subject = sprintf( '[Threatfeed] %s submitted %d IP(s)', $host, $count );
+		} elseif ( 'flush rejected' === $kind ) {
+			$subject = sprintf( '[Threatfeed] %s flush rejected %d IP(s)', $host, $count );
+		} else {
+			$subject = sprintf( '[Threatfeed] %s flush failed', $host );
+		}
+
+		return array(
+			'subject' => $subject,
+			'body'    => implode( "\n", $lines ),
+		);
+	}
+
+	/**
+	 * Mail a digest after a flush that reached the API. Off unless TFWP_REPORT_ALERT_TO is set.
+	 *
+	 * @param array            $result
+	 * @param array            $items
+	 * @param array|\WP_Error  $response
+	 */
+	private static function notify_flush( array $result, array $items, $response ) {
+		$to = self::alert_recipients();
+		if ( empty( $to ) ) {
+			return;
+		}
+
+		$decoded = is_wp_error( $response ) ? null : $response;
+		$mail    = self::compose_flush_alert(
+			TFWP_API::source_host(),
+			defined( 'TFWP_VERSION' ) ? TFWP_VERSION : '0',
+			$result,
+			$items,
+			$decoded
+		);
+		if ( null === $mail ) {
+			return;
+		}
+
+		wp_mail( $to, $mail['subject'], $mail['body'] );
 	}
 
 	/**

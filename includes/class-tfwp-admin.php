@@ -1052,6 +1052,7 @@ class TFWP_Admin {
 				'Last accepted'   => number_format_i18n( (int) $state['last_accepted'] ),
 				'Last rejected'   => number_format_i18n( (int) $state['last_rejected'] ),
 				'Next scheduled'  => self::when( (int) wp_next_scheduled( TFWP_Reporter::FLUSH_HOOK ) ),
+				'Flush emails'    => self::report_alert_label(),
 			)
 		);
 
@@ -1666,6 +1667,20 @@ class TFWP_Admin {
 			'list'     => $list,
 			'rejected' => $rejected,
 		);
+	}
+
+	/**
+	 * Where flush digests go, or that they are off.
+	 *
+	 * @return string
+	 */
+	private static function report_alert_label() {
+		$to = TFWP_Reporter::alert_recipients();
+		if ( empty( $to ) ) {
+			return 'off (define TFWP_REPORT_ALERT_TO in wp-config.php)';
+		}
+
+		return implode( ', ', $to );
 	}
 
 	/**

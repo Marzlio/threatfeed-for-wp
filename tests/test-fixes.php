@@ -99,6 +99,58 @@ check( 'unparseable junk', null === TFWP_IP::prefix_of( 'not-an-ip' ) );
 check( 'slash without prefix', null === TFWP_IP::prefix_of( '10.0.0.0/' ) );
 check( 'does not validate the network part', 8 === TFWP_IP::prefix_of( 'not-an-ip/8' ) );
 
+require __DIR__ . '/../includes/class-tfwp-reporter.php';
+
+$items = array(
+	array( 'value' => '203.0.113.9', 'category' => 'login_fail', 'reason' => '5 failed logins' ),
+);
+
+echo "== compose_flush_alert ==\n";
+$submitted = TFWP_Reporter::compose_flush_alert(
+	'example.com',
+	'0.1.8',
+	array( 'failed' => 0, 'error' => '', 'rejected' => 0 ),
+	$items,
+	array( 'accepted' => 1, 'rejected' => 0 )
+);
+check( 'accepted flush has a subject', is_array( $submitted ) && false !== strpos( $submitted['subject'], 'submitted 1 IP' ) );
+check( 'accepted body names the IP', is_array( $submitted ) && false !== strpos( $submitted['body'], '203.0.113.9' ) );
+
+$rejected = TFWP_Reporter::compose_flush_alert(
+	'example.com',
+	'0.1.8',
+	array( 'failed' => 0, 'error' => '', 'rejected' => 1 ),
+	$items,
+	array(
+		'accepted'         => 0,
+		'rejected'         => 1,
+		'rejected_details' => array( array( 'value' => '203.0.113.9', 'reason' => 'private address' ) ),
+	)
+);
+check( 'all-rejected flush is labelled rejected', is_array( $rejected ) && false !== strpos( $rejected['subject'], 'flush rejected' ) );
+check( 'rejected body includes the API reason', is_array( $rejected ) && false !== strpos( $rejected['body'], 'private address' ) );
+
+$failed = TFWP_Reporter::compose_flush_alert(
+	'example.com',
+	'0.1.8',
+	array( 'failed' => 1, 'error' => 'Threatfeed API returned HTTP 401.', 'rejected' => 0 ),
+	$items,
+	null
+);
+check( 'transport failure is labelled failed', is_array( $failed ) && false !== strpos( $failed['subject'], 'flush failed' ) );
+check( 'failure body includes the error', is_array( $failed ) && false !== strpos( $failed['body'], 'HTTP 401' ) );
+
+check(
+	'empty outcome produces no mail',
+	null === TFWP_Reporter::compose_flush_alert(
+		'example.com',
+		'0.1.8',
+		array( 'failed' => 0, 'error' => '', 'rejected' => 0 ),
+		$items,
+		array( 'accepted' => 0, 'rejected' => 0 )
+	)
+);
+
 echo "\n";
 if ( $fail ) {
 	echo "FAILED: $fail assertion(s)\n";

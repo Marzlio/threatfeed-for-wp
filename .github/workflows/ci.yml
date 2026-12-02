@@ -1,0 +1,68 @@
+name: CI
+
+# Syntax and unit tests on every PHP version the plugin supports, so a change
+# that only parses on new PHP is caught before a release reaches a site still
+# on 7.4. The end-to-end suite (real WordPress, real Threatfeed server) runs
+# locally from the integration harness; it needs the private server repo.
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  php:
+    name: PHP ${{ matrix.php }}
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        php: ["7.4", "8.0", "8.1", "8.2", "8.3", "8.4"]
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: shivammathur/setup-php@v2
+        with:
+          php-version: ${{ matrix.php }}
+          coverage: none
+          tools: none
+
+      - name: Syntax check every file
+        run: |
+          status=0
+          while IFS= read -r -d '' file; do
+            php -l "$file" > /dev/null || status=1
+          done < <(find . -name '*.php' -not -path './.git/*' -print0)
+          exit $status
+
+      - name: Unit tests
+        run: |
+          for test in tests/test-*.php; do
+            echo "::group::$test"
+            php "$test"
+            echo "::endgroup::"
+          done
+
+  version:
+    name: Version numbers agree
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      # The release workflow refuses a tag whose version does not match these,
+      # so a mismatch is better found here than at release time.
+      - name: Header, constant and loader carry the same version
+        run: |
+          header=$(sed -n 's/^ \* Version: *//p' threatfeed-wp.php | head -n1)
+          constant=$(sed -n "s/^define( 'TFWP_VERSION', '\(.*\)' );/\1/p" threatfeed-wp.php)
+          loader=$(sed -n 's/^ \* Version: *//p' mu-plugin/tfwp-loader.php | head -n1)
+          echo "header=$header constant=$constant loader=$loader"
+          test -n "$header"
+          test "$header" = "$constant"
+          test "$header" = "$loader"

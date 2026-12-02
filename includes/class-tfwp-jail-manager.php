@@ -128,6 +128,8 @@ class TFWP_Jail_Manager {
 	public static function record_event( $ip, $jail, $weight = 1, $context = '' ) {
 		global $wpdb;
 
+		$ip = TFWP_IP::actor( $ip );
+
 		if ( TFWP_Failsafe::is_disabled() ) {
 			return false;
 		}
@@ -172,6 +174,8 @@ class TFWP_Jail_Manager {
 	public static function weight_since( $ip, $jail, $since ) {
 		global $wpdb;
 
+		$ip = TFWP_IP::actor( $ip );
+
 		$bin = TFWP_IP::to_binary( $ip );
 		if ( false === $bin ) {
 			return 0;
@@ -198,6 +202,8 @@ class TFWP_Jail_Manager {
 	 */
 	public static function clear_events( $ip, $jail = '' ) {
 		global $wpdb;
+
+		$ip = TFWP_IP::actor( $ip );
 
 		$bin = TFWP_IP::to_binary( $ip );
 		if ( false === $bin ) {
@@ -248,6 +254,12 @@ class TFWP_Jail_Manager {
 			return null;
 		}
 
+		// An IPv6 ban covers the /64. The allowlist test below uses the address
+		// that was actually given, so an allowlisted host is never the reason a
+		// ban is written, and the firewall checks the allowlist before any ban.
+		$given = $ip;
+		$ip    = TFWP_IP::actor( $ip );
+
 		$bin = TFWP_IP::to_binary( $ip );
 		if ( false === $bin ) {
 			return null;
@@ -257,8 +269,8 @@ class TFWP_Jail_Manager {
 		// address. is_allowlisted() also returns true for any manage_options
 		// caller, which would make every Block from the UI refuse. The IP
 		// allowlist still wins: never ban an address we have promised to let in.
-		$on_allowlist = TFWP_IP::in_ranges( $ip, TFWP_Settings::allowlist() );
-		if ( $on_allowlist || ( self::MANUAL_JAIL !== $jail && TFWP_Failsafe::is_allowlisted( $ip ) ) ) {
+		$on_allowlist = TFWP_IP::in_ranges( $given, TFWP_Settings::allowlist() ) || TFWP_IP::in_ranges( $ip, TFWP_Settings::allowlist() );
+		if ( $on_allowlist || ( self::MANUAL_JAIL !== $jail && TFWP_Failsafe::is_allowlisted( $given ) ) ) {
 			TFWP_Failsafe::log(
 				'ban_refused_allowlist',
 				array(
@@ -366,6 +378,8 @@ class TFWP_Jail_Manager {
 	public static function unban( $ip ) {
 		global $wpdb;
 
+		$ip = TFWP_IP::actor( $ip );
+
 		$bin = TFWP_IP::to_binary( $ip );
 		if ( false === $bin ) {
 			return false;
@@ -401,6 +415,8 @@ class TFWP_Jail_Manager {
 	 */
 	public static function ban_row( $ip ) {
 		global $wpdb;
+
+		$ip = TFWP_IP::actor( $ip );
 
 		$bin = TFWP_IP::to_binary( $ip );
 		if ( false === $bin ) {
@@ -448,6 +464,7 @@ class TFWP_Jail_Manager {
 	 * @return int
 	 */
 	public static function strikes( $ip ) {
+		$ip         = TFWP_IP::actor( $ip );
 		$row        = self::ban_row( $ip );
 		$stored     = $row ? (int) $row['strikes'] : 0;
 		$remembered = (int) get_transient( self::strike_key( $ip ) );

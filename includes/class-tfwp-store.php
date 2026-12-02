@@ -73,7 +73,8 @@ class TFWP_Store {
 	public static function local_ban( $ip ) {
 		global $wpdb;
 
-		$bin = TFWP_IP::to_binary( $ip );
+		// Bans are held per actor: the address for IPv4, the /64 for IPv6.
+		$bin = TFWP_IP::to_binary( TFWP_IP::actor( $ip ) );
 		if ( false === $bin ) {
 			return null;
 		}
@@ -180,7 +181,10 @@ class TFWP_Store {
 	 * of round trips, and the WordPress insert helper cannot express UNHEX().
 	 *
 	 * @param array $rows Each entry a two-element array of 16-byte bounds.
-	 * @return int Rows inserted.
+	 * @return int|false Rows inserted, or false when the database refused the
+	 *                   batch. The caller must abandon the import on false: a
+	 *                   failed batch used to count as zero rows, and the import
+	 *                   carried on and swapped in a list with a hole in it.
 	 */
 	public static function insert_import_batch( array $rows ) {
 		global $wpdb;
@@ -211,7 +215,11 @@ class TFWP_Store {
 
 		$result = $wpdb->query( $wpdb->prepare( $sql, $args ) ); // phpcs:ignore WordPress.DB
 
-		return ( false === $result ) ? 0 : count( $values );
+		if ( false === $result || (int) $result !== count( $values ) ) {
+			return false;
+		}
+
+		return count( $values );
 	}
 
 	/**

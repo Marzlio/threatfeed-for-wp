@@ -69,6 +69,7 @@ class TFWP_Export {
 	const STATUS_KEY = 'export_status';
 
 	/** Held while an export runs so an overlapping cron tick does not double-write. */
+	/** Transient used as the export lock before TFWP_Lock. Kept so uninstall can remove it. */
 	const LOCK_KEY = 'tfwp_export_lock';
 
 	const DEFAULT_NGINX_CAP = 250000;
@@ -160,15 +161,46 @@ class TFWP_Export {
 			);
 		}
 
+		// The kill switch means the plugin does nothing, and that includes
+		// pushing a list to the edge. It cannot take back what the edge already
+		// has, so the message says so: nginx and Cloudflare keep denying the last
+		// list they were given until it is removed there.
+		if ( ! $dry_run && TFWP_Failsafe::is_disabled() ) {
+			return array(
+				'none' => self::finish(
+					self::report(
+						'none',
+						$dry_run,
+						'Plugin is disabled by kill switch, so nothing was exported. The edge still holds the last list it was given: remove the nginx include or empty the Cloudflare list to stop it being enforced there.'
+					)
+				),
+			);
+		}
+
 		// A dry run neither writes nor calls out, so it cannot collide with
 		// anything and must not be blocked by a stale lock.
+		$export_lock = '';
+		$sync_lock   = '';
 		if ( ! $dry_run ) {
-			if ( get_transient( self::LOCK_KEY ) ) {
+			$export_lock = TFWP_Lock::acquire( 'export', 15 * MINUTE_IN_SECONDS );
+			if ( false === $export_lock ) {
 				return array(
 					'none' => self::finish( self::report( 'none', $dry_run, 'Another export is already running.' ) ),
 				);
 			}
-			set_transient( self::LOCK_KEY, time(), 15 * MINUTE_IN_SECONDS );
+
+			// The export reads the blocklist in pages. A sync swapping the table
+			// partway through would leave it with half of the old list and half
+			// of the new, so the sync is held off for as long as the export
+			// reads. If a sync is already running the export waits for the next
+			// tick rather than reading a table that is about to be replaced.
+			$sync_lock = TFWP_Lock::acquire( 'sync', 15 * MINUTE_IN_SECONDS );
+			if ( false === $sync_lock ) {
+				TFWP_Lock::release( 'export', $export_lock );
+				return array(
+					'none' => self::finish( self::report( 'none', $dry_run, 'A blocklist sync is running; the export will run after it.' ) ),
+				);
+			}
 		}
 
 		// A quarter of a million rows can outlast the default limit, and this
@@ -178,22 +210,25 @@ class TFWP_Export {
 		}
 
 		$results = array();
-		foreach ( $list as $one ) {
-			try {
-				if ( self::TARGET_NGINX === $one ) {
-					$results[ $one ] = self::export_nginx( $dry_run );
-				} else {
-					$results[ $one ] = self::export_cloudflare( $dry_run );
+		try {
+			foreach ( $list as $one ) {
+				try {
+					if ( self::TARGET_NGINX === $one ) {
+						$results[ $one ] = self::export_nginx( $dry_run );
+					} else {
+						$results[ $one ] = self::export_cloudflare( $dry_run );
+					}
+				} catch ( Throwable $e ) {
+					// An export is a background nicety. Whatever went wrong, it is
+					// recorded and the request or cron tick carries on.
+					$results[ $one ] = self::finish( self::report( $one, $dry_run, 'Unexpected failure: ' . $e->getMessage() ) );
 				}
-			} catch ( Throwable $e ) {
-				// An export is a background nicety. Whatever went wrong, it is
-				// recorded and the request or cron tick carries on.
-				$results[ $one ] = self::finish( self::report( $one, $dry_run, 'Unexpected failure: ' . $e->getMessage() ) );
 			}
-		}
-
-		if ( ! $dry_run ) {
-			delete_transient( self::LOCK_KEY );
+		} finally {
+			if ( ! $dry_run ) {
+				TFWP_Lock::release( 'sync', $sync_lock );
+				TFWP_Lock::release( 'export', $export_lock );
+			}
 		}
 
 		return $results;
@@ -334,26 +369,37 @@ class TFWP_Export {
 	/**
 	 * Absolute path of the nginx include.
 	 *
-	 * The constant wins over the option on purpose. An attacker who can write
-	 * options should not be able to choose an arbitrary destination for a file
-	 * this class then creates, so a path from the database has to be absolute
-	 * and end in .conf — the content is only `deny` lines and a .conf is not
-	 * executable, which keeps a settings write from becoming a code write.
+	 * Set only by the TFWP_EXPORT_NGINX_PATH constant. It used to be a setting
+	 * as well, which meant anyone able to write the options table -- an SQL
+	 * injection in any plugin, a compromised admin account -- could choose where
+	 * on the server this class creates and overwrites a file. "Must end in
+	 * .conf" does not make that safe: plenty of services load every .conf in a
+	 * directory. A path that decides where files are written belongs in
+	 * wp-config.php, with the API key.
+	 *
+	 * Without the constant the file goes to the plugin's own folder under
+	 * uploads.
 	 */
 	public static function nginx_path() {
 		if ( defined( 'TFWP_EXPORT_NGINX_PATH' ) && TFWP_EXPORT_NGINX_PATH ) {
 			return (string) TFWP_EXPORT_NGINX_PATH;
 		}
 
-		$configured = (string) TFWP_Settings::get( 'export_nginx_path', '' );
-		if ( '' !== $configured
-			&& 0 === strpos( $configured, '/' )
-			&& false === strpos( $configured, '..' )
-			&& preg_match( '/\.conf$/', $configured )
-		) {
-			return $configured;
-		}
+		return self::default_nginx_path();
+	}
 
+	/**
+	 * A path left in the settings by an older version, which is no longer used.
+	 * For the admin screen, so the change is visible rather than silent.
+	 */
+	public static function ignored_nginx_path() {
+		if ( defined( 'TFWP_EXPORT_NGINX_PATH' ) && TFWP_EXPORT_NGINX_PATH ) {
+			return '';
+		}
+		return trim( (string) TFWP_Settings::get( 'export_nginx_path', '' ) );
+	}
+
+	private static function default_nginx_path() {
 		$uploads = wp_upload_dir();
 		if ( ! is_array( $uploads ) || empty( $uploads['basedir'] ) ) {
 			return '';
@@ -387,6 +433,15 @@ class TFWP_Export {
 	 * tells operators to move the file out of the document root.
 	 */
 	private static function protect_directory( $dir ) {
+		// Only ever in the plugin's own folder. With a configured path this used
+		// to drop "Require all denied" into whatever directory held the file,
+		// and for a path inside the document root that takes the site offline;
+		// for /etc/nginx/conf.d it litters a system directory.
+		$own = dirname( self::default_nginx_path() );
+		if ( '' === $own || '.' === $own || rtrim( $dir, '/\\' ) !== rtrim( $own, '/\\' ) ) {
+			return;
+		}
+
 		$htaccess = rtrim( $dir, '/\\' ) . '/.htaccess';
 		if ( file_exists( $htaccess ) ) {
 			return;

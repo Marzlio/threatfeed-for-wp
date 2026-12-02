@@ -99,6 +99,11 @@ class TFWP_Admin {
 				$screen = self::MENU_SLUG;
 				break;
 
+			case 'sync_accept_smaller':
+				self::store_result( self::handle_sync_now( true ) );
+				$screen = self::MENU_SLUG;
+				break;
+
 			case 'export_dry':
 				self::store_result( self::handle_export_dry() );
 				$screen = self::MENU_SLUG;
@@ -282,17 +287,7 @@ class TFWP_Admin {
 			);
 		}
 
-		$path = isset( $post['tfwp_export_nginx_path'] ) ? trim( (string) $post['tfwp_export_nginx_path'] ) : '';
-		if ( '' === $path ) {
-			TFWP_Settings::set( 'export_nginx_path', '' );
-		} elseif ( 0 === strpos( $path, '/' ) && false === strpos( $path, '..' ) && preg_match( '/\.conf$/', $path ) ) {
-			TFWP_Settings::set( 'export_nginx_path', $path );
-		} else {
-			// Left at the previous value rather than cleared: this class writes the
-			// file at whatever path is stored, so a rejected value must not quietly
-			// become "somewhere else".
-			$notices[] = self::notice( 'error', 'The nginx include path was rejected and left unchanged. It has to be an absolute path ending in .conf, with no ".." segment.' );
-		}
+		// The nginx include path is no longer a setting: see TFWP_Export::nginx_path().
 
 		TFWP_Settings::set( 'export_nginx_cap', self::clamp( $post, 'tfwp_export_nginx_cap', TFWP_Export::DEFAULT_NGINX_CAP, 1, 2000000 ) );
 		TFWP_Settings::set( 'export_cf_cap', self::clamp( $post, 'tfwp_export_cf_cap', TFWP_Export::DEFAULT_CF_CAP, 1, TFWP_Export::CF_MAX_ITEMS ) );
@@ -302,8 +297,41 @@ class TFWP_Admin {
 		return $notices;
 	}
 
-	private static function handle_sync_now() {
-		$run = TFWP_Sync::run_manual();
+	private static function handle_sync_now( $accept_smaller = false ) {
+		// A full sync is a multi-megabyte download and a few hundred thousand
+		// inserts: minutes on a slow host. Run inside this request it outlived
+		// the web server's timeout, and the admin got a gateway error for a
+		// sync that was in fact still running. So it is handed to WP-Cron and
+		// the page comes straight back. Where WP-Cron is switched off there is
+		// nothing to hand it to, and it runs here as before.
+		$background = ! ( defined( 'DISABLE_WP_CRON' ) && DISABLE_WP_CRON )
+			&& (bool) apply_filters( 'tfwp_sync_now_in_background', true );
+
+		if ( $background ) {
+			if ( TFWP_Lock::held( 'sync' ) ) {
+				return array(
+					'notices' => array( self::notice( 'warning', 'A sync is already running. This page shows the result when it finishes.' ) ),
+				);
+			}
+
+			$args = array( true, (bool) $accept_smaller );
+			wp_clear_scheduled_hook( 'tfwp_sync_now', $args );
+			wp_schedule_single_event( time() - 1, 'tfwp_sync_now', $args );
+			if ( function_exists( 'spawn_cron' ) ) {
+				spawn_cron( time() );
+			}
+
+			return array(
+				'notices' => array(
+					self::notice(
+						'success',
+						'Sync started in the background. Reload this page in a minute or two: "Last status" and "Last import" under Blocklist and sync show the result.'
+					),
+				),
+			);
+		}
+
+		$run = TFWP_Sync::run_manual( true, (bool) $accept_smaller );
 
 		$type = 'success';
 		if ( 'error' === $run['status'] ) {
@@ -657,7 +685,22 @@ class TFWP_Admin {
 		}
 
 		if ( ! TFWP_Settings::configured() ) {
-			self::print_notice( 'error', 'Threatfeed has no API credentials: define TFWP_API_URL and TFWP_API_KEY in wp-config.php. Until then the blocklist cannot sync, lookups are unavailable and nothing is reported upstream.' );
+			self::print_notice(
+				'error',
+				'Threatfeed cannot reach its API: ' . TFWP_Settings::configuration_problem()
+				. ' Until that is fixed the blocklist cannot sync, lookups are unavailable and nothing is reported upstream.'
+			);
+		} elseif ( TFWP_Sync::is_stale() ) {
+			$sync = TFWP_Sync::state();
+			self::print_notice(
+				'error',
+				sprintf(
+					'The Threatfeed blocklist has not synced for %1$s (%2$d failed attempts in a row). The site is still blocking what it knew then, and nothing newer.%3$s',
+					self::duration( (int) TFWP_Sync::feed_age() ),
+					(int) $sync['failures'],
+					( '' !== (string) $sync['last_error'] ) ? ' Last error: ' . (string) $sync['last_error'] : ' Check that WP-Cron is running.'
+				)
+			);
 		}
 
 		$private = self::proxy_symptom();
@@ -898,6 +941,23 @@ class TFWP_Admin {
 		echo '</div>';
 	}
 
+	/**
+	 * One line on whether the server is hearing from this site.
+	 */
+	private static function heartbeat_summary() {
+		if ( ! TFWP_Heartbeat::is_enabled() ) {
+			return 'off';
+		}
+		$state = TFWP_Heartbeat::state();
+		if ( (int) $state['last_success'] > 0 ) {
+			return 'last sent ' . self::when( (int) $state['last_success'] );
+		}
+		if ( '' !== (string) $state['last_message'] ) {
+			return 'not sent yet: ' . (string) $state['last_message'];
+		}
+		return 'not sent yet';
+	}
+
 	private static function section_sync() {
 		$state = TFWP_Sync::state();
 
@@ -905,6 +965,11 @@ class TFWP_Admin {
 			'Blocklist ranges'  => number_format_i18n( TFWP_Store::count() ),
 			'Last import'       => self::when( (int) $state['last_run'] ),
 			'Last checked'      => self::when( (int) $state['last_checked'] ),
+			'Last successful'   => self::when( max( (int) $state['last_success'], (int) $state['last_run'] ) ),
+			'Failed in a row'   => number_format_i18n( (int) $state['failures'] ),
+			'Download verified' => ( (int) $state['last_run'] > 0 )
+				? ( (int) $state['verified'] ? 'yes, against the server\'s entry count' : 'no, this server sends no entry count' )
+				: '-',
 			'Last status'       => ( '' === $state['last_status'] ) ? 'never run' : (string) $state['last_status'],
 			'Ranges imported'   => number_format_i18n( (int) $state['rows'] ),
 			'Duration'          => sprintf( '%.2f s', (float) $state['duration'] ),
@@ -913,24 +978,39 @@ class TFWP_Admin {
 			'Next scheduled'    => self::when( (int) wp_next_scheduled( 'tfwp_sync' ) ),
 			'Confidence floor'  => (string) TFWP_Settings::min_confidence(),
 			'Live lookups'      => TFWP_Lookup::available() ? 'available' : 'unavailable',
+			'Heartbeat'         => self::heartbeat_summary(),
 		);
 
 		echo '<h2>Blocklist and sync</h2>';
+		if ( TFWP_Lock::held( 'sync' ) ) {
+			echo '<div class="notice notice-info inline"><p><strong>A sync is running now.</strong> Reload to see the result.</p></div>';
+		}
 		self::kv_table( $rows );
 
 		if ( '' !== (string) $state['last_error'] ) {
 			echo '<p><strong>Last error:</strong> ' . esc_html( (string) $state['last_error'] ) . '</p>';
-		}
 
-		$open = array();
-		foreach ( array( 'feed', 'lookup', 'report' ) as $bucket ) {
-			if ( TFWP_API::breaker_open( $bucket ) ) {
-				$open[] = $bucket;
+			if ( false !== strpos( (string) $state['last_error'], 'Refused to swap in' ) ) {
+				echo '<form method="post" action="' . esc_url( self::page_url( self::MENU_SLUG ) ) . '">';
+				wp_nonce_field( self::NONCE . '_sync_accept_smaller' );
+				echo '<input type="hidden" name="tfwp_action" value="sync_accept_smaller" />';
+				submit_button( 'Accept smaller feed', 'secondary', 'submit', false );
+				echo '<p class="description">Downloads the feed again and uses it even though it is less than half the size of the stored list. Only do this if you expect the list to have shrunk.</p>';
+				echo '</form>';
 			}
 		}
-		if ( ! empty( $open ) ) {
-			echo '<p><strong>Paused by the circuit breaker after repeated failures:</strong> ' . esc_html( implode( ', ', $open ) )
-				. '. This clears itself; it exists so an API outage costs one timeout every few minutes rather than one per request.</p>';
+
+		foreach ( array( 'feed', 'lookup', 'report' ) as $bucket ) {
+			if ( ! TFWP_API::breaker_open( $bucket ) ) {
+				continue;
+			}
+			$breaker = TFWP_API::breaker_state( $bucket );
+			printf(
+				'<p><strong>%1$s requests are paused</strong> for another %2$s.%3$s Sync now tries straight away regardless.</p>',
+				esc_html( ucfirst( $bucket ) ),
+				esc_html( self::duration( max( 1, (int) $breaker['open_until'] - time() ) ) ),
+				( '' !== (string) $breaker['last_error'] ) ? ' ' . esc_html( 'Cause: ' . (string) $breaker['last_error'] ) : ''
+			);
 		}
 
 		if ( defined( 'DISABLE_WP_CRON' ) && DISABLE_WP_CRON ) {
@@ -1013,7 +1093,7 @@ class TFWP_Admin {
 
 		foreach ( $bans as $ban ) {
 			echo '<tr>';
-			echo '<td><code>' . esc_html( (string) $ban['ip_text'] ) . '</code></td>';
+			echo '<td><code>' . esc_html( TFWP_IP::label( (string) $ban['ip_text'] ) ) . '</code></td>';
 			echo '<td>' . esc_html( (string) $ban['jail'] ) . '</td>';
 			echo '<td>' . esc_html( (string) $ban['reason'] ) . '</td>';
 			echo '<td>' . esc_html( number_format_i18n( (int) $ban['strikes'] ) ) . '</td>';
@@ -1421,14 +1501,21 @@ class TFWP_Admin {
 		}
 		echo '</td></tr>';
 
-		self::row_text(
-			'nginx include path',
-			'tfwp_export_nginx_path',
-			(string) TFWP_Settings::get( 'export_nginx_path', '' ),
-			defined( 'TFWP_EXPORT_NGINX_PATH' )
-				? 'TFWP_EXPORT_NGINX_PATH is set in wp-config.php and overrides this. Current path: ' . TFWP_Export::nginx_path()
-				: 'Absolute path ending in .conf. Leave empty for the default under uploads, which is web-served and should be moved. Current path: ' . TFWP_Export::nginx_path()
-		);
+		echo '<tr><th scope="row">nginx include path</th><td><code>' . esc_html( TFWP_Export::nginx_path() ) . '</code>';
+		echo '<p class="description">';
+		if ( defined( 'TFWP_EXPORT_NGINX_PATH' ) && TFWP_EXPORT_NGINX_PATH ) {
+			echo 'Set by TFWP_EXPORT_NGINX_PATH in wp-config.php.';
+		} else {
+			echo 'This default is under uploads, which is web-served. To write the file somewhere else, define TFWP_EXPORT_NGINX_PATH in wp-config.php. The path is deliberately not editable here: where the plugin writes files is decided in wp-config.php, not in the database.';
+		}
+		echo '</p>';
+		$ignored = TFWP_Export::ignored_nginx_path();
+		if ( '' !== $ignored ) {
+			echo '<div class="notice notice-warning inline"><p>An earlier version stored the path <code>' . esc_html( $ignored )
+				. '</code> in the settings. It is no longer used. To keep exporting there, add this to wp-config.php: <code>'
+				. esc_html( "define( 'TFWP_EXPORT_NGINX_PATH', '" . $ignored . "' );" ) . '</code></p></div>';
+		}
+		echo '</td></tr>';
 
 		self::row_text( 'nginx entry cap', 'tfwp_export_nginx_cap', (string) TFWP_Export::cap( TFWP_Export::TARGET_NGINX ), 'Entries written before the rest are counted as skipped.', 'number', array( 'min' => '1' ) );
 		self::row_text(

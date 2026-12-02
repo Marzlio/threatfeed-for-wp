@@ -57,6 +57,12 @@ class TFWP_Reporter {
 
 	const STATE_OPTION = 'tfwp_report_state';
 
+	/** The batch last sent without an acknowledgement, so it can be resent as-is. */
+	const PENDING_BATCH_OPTION = 'tfwp_report_pending_batch';
+
+	/** A flush is one HTTP call with a ten second timeout; this is generous. */
+	const FLUSH_LOCK_TTL = 120;
+
 	/** The categories the report API validates against. */
 	const CATEGORIES = array( 'login_fail', 'xmlrpc_abuse', 'path_scan', 'user_enum', 'rest_abuse', 'other' );
 
@@ -222,6 +228,36 @@ class TFWP_Reporter {
 	 * @return array {sent, rejected, skipped, failed, dropped, error}
 	 */
 	public static function flush( $limit = self::MAX_BATCH, array $ids = array(), $keep = false ) {
+		// One flush at a time. The cron flush, the one-minute priority flush, the
+		// shutdown flush and an admin pressing "Flush now" can all land together,
+		// and each would read the same unsent rows and post them: the same
+		// addresses reported several times over, inflating the counts staff
+		// review. The lock is short because a flush is one HTTP call.
+		$lock = TFWP_Lock::acquire( 'report', self::FLUSH_LOCK_TTL );
+		if ( false === $lock ) {
+			return array(
+				'sent'     => 0,
+				'rejected' => 0,
+				'skipped'  => 0,
+				'failed'   => 0,
+				'dropped'  => 0,
+				'error'    => 'Another report flush is already running.',
+			);
+		}
+
+		try {
+			return self::flush_locked( $limit, $ids, $keep );
+		} finally {
+			TFWP_Lock::release( 'report', $lock );
+		}
+	}
+
+	/**
+	 * The body of a flush. The caller holds the report lock.
+	 *
+	 * @return array
+	 */
+	private static function flush_locked( $limit, array $ids, $keep ) {
 		global $wpdb;
 
 		$result = array(
@@ -241,13 +277,28 @@ class TFWP_Reporter {
 		// Checked before the query rather than relying on the API client to refuse:
 		// while the breaker is open there is no point reading the queue at all.
 		if ( TFWP_API::breaker_open( 'report' ) ) {
-			$result['error'] = 'Reporting is paused by the circuit breaker.';
+			$result['error'] = TFWP_API::breaker_error( 'report', 'Reporting is paused' )->get_error_message();
 			return $result;
 		}
 
 		$table = TFWP_Install::table( 'report_queue' );
 		$limit = max( 1, min( self::MAX_BATCH, (int) $limit ) );
 		$ids   = array_values( array_unique( array_filter( array_map( 'absint', $ids ) ) ) );
+
+		// A batch that was sent but never acknowledged goes again first, with the
+		// same rows and the same id, so the server can recognise it and answer
+		// from memory instead of recording every address a second time.
+		$batch_id = '';
+		$resuming = false;
+		if ( empty( $ids ) ) {
+			$pending = self::pending_batch();
+			if ( null !== $pending ) {
+				$ids      = $pending['ids'];
+				$batch_id = $pending['id'];
+				$limit    = self::MAX_BATCH;
+				$resuming = true;
+			}
+		}
 
 		if ( ! empty( $ids ) ) {
 			$ids          = array_slice( $ids, 0, $limit );
@@ -277,6 +328,11 @@ class TFWP_Reporter {
 		}
 
 		if ( empty( $rows ) ) {
+			if ( $resuming ) {
+				// The rows of the unacknowledged batch are gone (pruned or dropped
+				// by hand), so there is nothing left to resend.
+				self::clear_pending_batch();
+			}
 			return $result;
 		}
 
@@ -305,14 +361,23 @@ class TFWP_Reporter {
 			}
 			$evidence['source_host'] = TFWP_API::source_host();
 
-			$ids[]   = (int) $row['id'];
-			$items[] = array(
+			$item = array(
 				'value'      => $ip,
 				'value_type' => 'ip',
 				'category'   => self::normalise_category( $row['category'] ),
 				'reason'     => (string) $row['reason'],
 				'evidence'   => $evidence,
 			);
+
+			// IPv6 is reported as the /64 it was counted and banned as. The
+			// prefix travels beside the address rather than inside it, so a
+			// server that predates it still accepts the report.
+			if ( TFWP_IP::is_native_v6( $ip ) && TFWP_IP::v6_prefix() < 128 && TFWP_IP::actor( $ip ) === $ip ) {
+				$item['prefix_len'] = TFWP_IP::v6_prefix();
+			}
+
+			$ids[]   = (int) $row['id'];
+			$items[] = $item;
 		}
 
 		if ( ! empty( $unsendable ) ) {
@@ -320,15 +385,45 @@ class TFWP_Reporter {
 		}
 
 		if ( empty( $items ) ) {
+			if ( $resuming ) {
+				self::clear_pending_batch();
+			}
 			return $result;
 		}
 
-		$response = TFWP_API::report( $items );
+		if ( '' === $batch_id ) {
+			$batch_id = self::new_batch_id();
+		}
+		// Written before the request, not after: the case this exists for is the
+		// one where the request is sent and the answer never comes back.
+		self::save_pending_batch( $batch_id, $ids );
+
+		$response = TFWP_API::report( $items, $batch_id );
+
+		// A 2xx is not an acknowledgement on its own. A proxy error page, a
+		// captive portal or a changed API can all answer 200 with JSON, and
+		// deleting the rows on that would lose every report in the batch. Only the
+		// exact shape the report endpoint returns counts.
+		if ( ! is_wp_error( $response ) && ! self::is_acknowledged( $response ) ) {
+			$response = new WP_Error(
+				'tfwp_report_unacknowledged',
+				'Threatfeed answered, but not with a report acknowledgement, so the reports were kept and will be sent again.'
+			);
+		}
 
 		if ( is_wp_error( $response ) ) {
-			$result['failed']  = count( $ids );
-			$result['error']   = $response->get_error_message();
-			$result['dropped'] = self::penalise( $ids );
+			$result['failed'] = count( $ids );
+			$result['error']  = $response->get_error_message();
+
+			// Only a refusal of the payload itself counts against the rows. An
+			// outage, a throttle, a rejected key or a paused breaker is not the
+			// rows' fault, and counting those used to delete every queued report
+			// after five failed flushes -- that is, after any outage longer than
+			// about twenty-five minutes.
+			if ( TFWP_API::is_payload_error( $response ) ) {
+				$result['dropped'] = self::penalise( $ids );
+				self::clear_pending_batch();
+			}
 
 			self::save_state(
 				array(
@@ -341,11 +436,13 @@ class TFWP_Reporter {
 			return $result;
 		}
 
+		self::clear_pending_batch();
+
 		// Rows are only removed (or marked sent) once the API has taken
-		// responsibility for them, so a timeout costs a duplicate report rather
-		// than a lost one.
+		// responsibility for them, so a timeout costs a resend rather than a lost
+		// report.
 		$result['sent']     = $keep ? self::mark_sent( $ids ) : self::delete( $ids );
-		$result['rejected'] = isset( $response['rejected'] ) ? (int) $response['rejected'] : 0;
+		$result['rejected'] = (int) $response['rejected'];
 
 		self::save_state(
 			array(
@@ -388,6 +485,85 @@ class TFWP_Reporter {
 
 		self::notify_flush( $result, $items, $response );
 		return $result;
+	}
+
+	/**
+	 * Is this the report endpoint's own "recorded" answer?
+	 *
+	 * @param mixed $response Decoded JSON body.
+	 * @return bool
+	 */
+	public static function is_acknowledged( $response ) {
+		return is_array( $response )
+			&& isset( $response['status'], $response['accepted'], $response['rejected'] )
+			&& 'recorded' === $response['status']
+			&& is_int( $response['accepted'] )
+			&& is_int( $response['rejected'] )
+			&& $response['accepted'] >= 0
+			&& $response['rejected'] >= 0;
+	}
+
+	/* ---------------------------------------------------------- pending batch */
+
+	/**
+	 * The batch that was sent without an acknowledgement, if it is still worth
+	 * resending.
+	 *
+	 * @return array|null {id:string, ids:int[]}
+	 */
+	private static function pending_batch() {
+		$pending = get_option( self::PENDING_BATCH_OPTION, null );
+		if ( ! is_array( $pending ) || empty( $pending['id'] ) || empty( $pending['ids'] ) || ! is_array( $pending['ids'] ) ) {
+			return null;
+		}
+
+		// The server remembers a batch id for two days. Past that, resending
+		// under the old id proves nothing, so the rows go out as a new batch.
+		if ( empty( $pending['created'] ) || ( time() - (int) $pending['created'] ) > DAY_IN_SECONDS ) {
+			self::clear_pending_batch();
+			return null;
+		}
+
+		$ids = array_values( array_unique( array_filter( array_map( 'absint', $pending['ids'] ) ) ) );
+		if ( empty( $ids ) ) {
+			self::clear_pending_batch();
+			return null;
+		}
+
+		return array(
+			'id'  => (string) $pending['id'],
+			'ids' => $ids,
+		);
+	}
+
+	private static function save_pending_batch( $batch_id, array $ids ) {
+		$existing = get_option( self::PENDING_BATCH_OPTION, null );
+		$created  = ( is_array( $existing ) && isset( $existing['id'], $existing['created'] ) && $existing['id'] === $batch_id )
+			? (int) $existing['created']
+			: time();
+
+		update_option(
+			self::PENDING_BATCH_OPTION,
+			array(
+				'id'      => (string) $batch_id,
+				'ids'     => array_values( array_map( 'intval', $ids ) ),
+				'created' => $created,
+			),
+			false
+		);
+	}
+
+	private static function clear_pending_batch() {
+		delete_option( self::PENDING_BATCH_OPTION );
+	}
+
+	private static function new_batch_id() {
+		try {
+			$random = bin2hex( random_bytes( 12 ) );
+		} catch ( Exception $e ) {
+			$random = md5( uniqid( (string) mt_rand(), true ) );
+		}
+		return 'wp-' . $random;
 	}
 
 	/**
@@ -559,7 +735,28 @@ class TFWP_Reporter {
 		$batch = max( 1, min( self::MAX_BATCH, $batch ) );
 
 		set_transient( self::SHUTDOWN_FLUSH_LOCK, time(), self::SHUTDOWN_FLUSH_INTERVAL );
+
+		// Let the visitor go first. Without this the page that happened to trigger
+		// the flush stays open for the length of the API call. PHP-FPM can hand
+		// the response over and carry on; elsewhere the visitor has to wait, so
+		// the wait is capped at three seconds instead of ten. A flush that times
+		// out is resent later under the same batch id, so nothing is lost or
+		// counted twice.
+		$short_timeout = null;
+		if ( function_exists( 'fastcgi_finish_request' ) ) {
+			fastcgi_finish_request();
+		} else {
+			$short_timeout = static function ( $seconds ) {
+				return min( 3, (int) $seconds );
+			};
+			add_filter( 'tfwp_report_timeout', $short_timeout, 999 );
+		}
+
 		self::flush( $batch );
+
+		if ( null !== $short_timeout ) {
+			remove_filter( 'tfwp_report_timeout', $short_timeout, 999 );
+		}
 	}
 
 	/**

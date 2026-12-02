@@ -57,8 +57,18 @@ class TFWP_Lookup {
 			return null;
 		}
 
-		$row    = $results[ $ip ];
-		$listed = ! empty( $row['listed'] );
+		$row = $results[ $ip ];
+
+		// Only a real true or false is a verdict. Anything else -- a missing
+		// field, a string, an error object that happens to carry the address --
+		// is "unknown", and unknown must never be cached as "listed" for twelve
+		// hours or "clean" for two.
+		if ( ! array_key_exists( 'listed', $row ) || ! is_bool( $row['listed'] ) ) {
+			self::$memo[ $ip ] = null;
+			return null;
+		}
+
+		$listed = $row['listed'];
 
 		self::remember( $ip, $listed, $row );
 		self::$memo[ $ip ] = $listed;
@@ -77,6 +87,13 @@ class TFWP_Lookup {
 	 */
 	public static function cached( $ip ) {
 		if ( ! TFWP_IP::is_valid( $ip ) ) {
+			return null;
+		}
+
+		// Switching lookups off has to stop them being enforced, not just stop
+		// new ones being made: a verdict cached before the switch would otherwise
+		// keep blocking for up to twelve hours with no way to see why.
+		if ( ! TFWP_Settings::get( 'lookup_enabled', 1 ) ) {
 			return null;
 		}
 

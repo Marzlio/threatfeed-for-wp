@@ -43,17 +43,24 @@ class TFWP_CLI {
 	 * [--force]
 	 * : Ignore the stored ETag.
 	 *
+	 * [--accept-smaller]
+	 * : Use the feed even if it is less than half the size of the stored list.
+	 * The sync normally refuses that, because a cut-off download looks the same.
+	 * Implies --force.
+	 *
 	 * ## EXAMPLES
 	 *
 	 *     wp tfwp sync
 	 *     wp tfwp sync --force
+	 *     wp tfwp sync --accept-smaller
 	 *
 	 * @param array $args
 	 * @param array $assoc_args
 	 */
 	public function sync( $args, $assoc_args ) {
-		$force  = (bool) \WP_CLI\Utils\get_flag_value( $assoc_args, 'force', false );
-		$result = TFWP_Sync::run_manual( $force );
+		$accept = (bool) \WP_CLI\Utils\get_flag_value( $assoc_args, 'accept-smaller', false );
+		$force  = $accept || (bool) \WP_CLI\Utils\get_flag_value( $assoc_args, 'force', false );
+		$result = TFWP_Sync::run_manual( $force, $accept );
 
 		$summary = sprintf(
 			'%s: %s (%s ranges, %.2fs)',
@@ -73,6 +80,43 @@ class TFWP_CLI {
 		}
 
 		WP_CLI::success( $summary );
+	}
+
+	/**
+	 * Sends a heartbeat to the Threatfeed server now.
+	 *
+	 * The plugin does this by itself every fifteen minutes. Use this to check
+	 * that the server can hear the site, or from a real cron entry where
+	 * WP-Cron is switched off.
+	 *
+	 * ## OPTIONS
+	 *
+	 * [--show]
+	 * : Print what would be sent, without sending it.
+	 *
+	 * ## EXAMPLES
+	 *
+	 *     wp tfwp heartbeat
+	 *     wp tfwp heartbeat --show
+	 *
+	 * @param array $args
+	 * @param array $assoc_args
+	 */
+	public function heartbeat( $args, $assoc_args ) {
+		unset( $args );
+
+		if ( \WP_CLI\Utils\get_flag_value( $assoc_args, 'show', false ) ) {
+			WP_CLI::line( (string) wp_json_encode( TFWP_Heartbeat::payload(), JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES ) );
+			return;
+		}
+
+		delete_transient( TFWP_Heartbeat::UNSUPPORTED_KEY );
+		$result = TFWP_Heartbeat::send();
+		if ( $result['sent'] ) {
+			WP_CLI::success( $result['message'] );
+			return;
+		}
+		WP_CLI::warning( $result['message'] );
 	}
 
 	/**
@@ -104,16 +148,21 @@ class TFWP_CLI {
 		$counts = TFWP_Jail_Manager::counts();
 		$report = TFWP_Reporter::state();
 		$kill   = TFWP_Failsafe::disabled_reason();
+		$heartbeat = TFWP_Heartbeat::state();
 
 		$rows = array(
 			$this->row( 'mode', TFWP_Settings::mode() ),
 			$this->row( 'kill_switch', ( '' === $kill ) ? 'not active' : $kill . ' (' . TFWP_Failsafe::disable_file() . ')' ),
-			$this->row( 'api_configured', TFWP_Settings::configured() ? 'yes' : 'no (TFWP_API_URL and TFWP_API_KEY)' ),
+			$this->row( 'api_configured', TFWP_Settings::configured() ? 'yes' : 'no: ' . TFWP_Settings::configuration_problem() ),
 			$this->row( 'lookups', TFWP_Lookup::available() ? 'available' : 'unavailable' ),
 			$this->row( 'blocklist_rows', number_format_i18n( TFWP_Store::count( true ) ) ),
 			$this->row( 'sync_last_status', ( '' === $sync['last_status'] ) ? 'never run' : $sync['last_status'] ),
 			$this->row( 'sync_last_run', $this->when( (int) $sync['last_run'] ) ),
 			$this->row( 'sync_last_checked', $this->when( (int) $sync['last_checked'] ) ),
+			$this->row( 'sync_last_success', $this->when( max( (int) $sync['last_success'], (int) $sync['last_run'] ) ) ),
+			$this->row( 'sync_failures_in_a_row', (string) (int) $sync['failures'] ),
+			$this->row( 'sync_stale', TFWP_Sync::is_stale() ? 'yes' : 'no' ),
+			$this->row( 'sync_download_verified', (int) $sync['verified'] ? 'yes' : 'no' ),
 			$this->row( 'sync_last_error', ( '' === $sync['last_error'] ) ? '-' : $sync['last_error'] ),
 			$this->row( 'sync_next_scheduled', $this->when( (int) wp_next_scheduled( 'tfwp_sync' ) ) ),
 			$this->row( 'bans_active', number_format_i18n( (int) $counts['bans_active'] ) ),
@@ -122,6 +171,8 @@ class TFWP_CLI {
 			$this->row( 'jail_hits_24h', number_format_i18n( (int) $counts['events_24h'] ) ),
 			$this->row( 'report_enabled', TFWP_Reporter::is_enabled() ? 'yes' : 'no' ),
 			$this->row( 'report_queue', number_format_i18n( TFWP_Reporter::queue_size() ) ),
+			$this->row( 'heartbeat_last_sent', $this->when( (int) $heartbeat['last_success'] ) ),
+			$this->row( 'heartbeat_last_message', ( '' === $heartbeat['last_message'] ) ? '-' : $heartbeat['last_message'] ),
 			$this->row( 'report_last_run', $this->when( (int) $report['last_run'] ) ),
 			$this->row( 'report_last_error', ( '' === $report['last_error'] ) ? '-' : $report['last_error'] ),
 		);
@@ -354,7 +405,7 @@ class TFWP_CLI {
 		foreach ( $bans as $ban ) {
 			$rows[] = array(
 				'id'      => (int) $ban['id'],
-				'ip'      => (string) $ban['ip_text'],
+				'ip'      => TFWP_IP::label( (string) $ban['ip_text'] ),
 				'jail'    => (string) $ban['jail'],
 				'strikes' => (int) $ban['strikes'],
 				'active'  => empty( $ban['active'] ) ? 'no' : 'yes',

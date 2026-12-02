@@ -70,9 +70,44 @@ class TFWP_Settings {
 	 * Base URL of the Threatfeed API, without a trailing slash.
 	 */
 	public static function api_url() {
-		if ( defined( 'TFWP_API_URL' ) && TFWP_API_URL ) {
-			return untrailingslashit( TFWP_API_URL );
+		if ( '' !== self::api_url_problem() ) {
+			return '';
 		}
+		return untrailingslashit( trim( (string) TFWP_API_URL ) );
+	}
+
+	/**
+	 * Why TFWP_API_URL cannot be used, or '' when it is fine.
+	 *
+	 * Every request carries the API key and brings back the list of addresses
+	 * this site will block. Over plain http anyone on the path can read the key
+	 * and rewrite the list, so http is refused unless TFWP_ALLOW_HTTP_API says
+	 * the link is private (a Threatfeed container on the same Docker network).
+	 *
+	 * @return string
+	 */
+	public static function api_url_problem() {
+		if ( ! defined( 'TFWP_API_URL' ) || ! TFWP_API_URL ) {
+			return 'TFWP_API_URL is not set in wp-config.php.';
+		}
+
+		$url    = trim( (string) TFWP_API_URL );
+		$parts  = wp_parse_url( $url );
+		$scheme = is_array( $parts ) && isset( $parts['scheme'] ) ? strtolower( $parts['scheme'] ) : '';
+
+		if ( ! is_array( $parts ) || empty( $parts['host'] ) || ! in_array( $scheme, array( 'http', 'https' ), true ) ) {
+			return 'TFWP_API_URL is not a valid http(s) address.';
+		}
+		if ( isset( $parts['user'] ) || isset( $parts['pass'] ) ) {
+			return 'TFWP_API_URL must not contain a username or password.';
+		}
+		if ( isset( $parts['query'] ) || isset( $parts['fragment'] ) ) {
+			return 'TFWP_API_URL must be the base address only, with no query string.';
+		}
+		if ( 'http' === $scheme && ! ( defined( 'TFWP_ALLOW_HTTP_API' ) && TFWP_ALLOW_HTTP_API ) ) {
+			return 'TFWP_API_URL must start with https://. The API key and the blocklist would otherwise travel unencrypted. For a private link, define TFWP_ALLOW_HTTP_API as true.';
+		}
+
 		return '';
 	}
 
@@ -88,6 +123,22 @@ class TFWP_Settings {
 
 	public static function configured() {
 		return '' !== self::api_url() && '' !== self::api_key();
+	}
+
+	/**
+	 * What is stopping the plugin from talking to the API, or '' when nothing is.
+	 *
+	 * @return string
+	 */
+	public static function configuration_problem() {
+		$problem = self::api_url_problem();
+		if ( '' !== $problem ) {
+			return $problem;
+		}
+		if ( '' === self::api_key() ) {
+			return 'TFWP_API_KEY is not set in wp-config.php.';
+		}
+		return '';
 	}
 
 	/**

@@ -30,7 +30,9 @@ class TFWP_Sync {
 
 		// A manual entry point that WP-CLI, a webhook or another plugin can fire
 		// without knowing the class name.
-		add_action( 'tfwp_sync_now', array( __CLASS__, 'run_manual' ) );
+		// Two arguments: force, and accept a smaller feed. The admin "Sync now"
+		// button schedules this hook so the sync runs outside the page request.
+		add_action( 'tfwp_sync_now', array( __CLASS__, 'run_manual' ), 10, 2 );
 
 		add_action( 'tfwp_cleanup', array( 'TFWP_Install', 'cleanup' ) );
 
@@ -58,20 +60,31 @@ class TFWP_Sync {
 	 * @param bool $force Ignore the stored ETag.
 	 * @return array
 	 */
-	public static function run_manual( $force = true ) {
-		return self::run( (bool) $force );
+	/**
+	 * A sync a person asked for.
+	 *
+	 * @param bool $force          Ignore the stored ETag.
+	 * @param bool $accept_smaller Skip the shrink guard for this one run.
+	 * @return array
+	 */
+	public static function run_manual( $force = true, $accept_smaller = false ) {
+		return self::run( (bool) $force, true, (bool) $accept_smaller );
 	}
 
 	/**
 	 * Fetch and import the feed.
 	 *
-	 * @param bool $force Ignore the stored ETag, so an unchanged feed is still
-	 *                    downloaded and reimported. Used to rebuild a table that
-	 *                    was truncated or dropped underneath us. Does not ignore
-	 *                    the lock: see below.
+	 * @param bool $force          Ignore the stored ETag, so an unchanged feed is
+	 *                             still downloaded and reimported. Used to rebuild
+	 *                             a table that was truncated or dropped underneath
+	 *                             us. Does not ignore the lock: see below.
+	 * @param bool $manual         A person is waiting for the answer, so try even
+	 *                             while the circuit breaker is open.
+	 * @param bool $accept_smaller Swap in the feed even if it is less than half
+	 *                             the size of the stored one.
 	 * @return array {status:string, message:string, rows:int, duration:float}
 	 */
-	public static function run( $force = false ) {
+	public static function run( $force = false, $manual = false, $accept_smaller = false ) {
 		$started = microtime( true );
 
 		// The kill switch means "do nothing", not "do nothing on the request path":
@@ -80,21 +93,41 @@ class TFWP_Sync {
 			return self::result( 'skipped', 'Plugin is disabled by kill switch.', 0, $started, false );
 		}
 
-		if ( ! TFWP_Settings::configured() ) {
-			return self::result( 'error', 'TFWP_API_URL and TFWP_API_KEY are not set in wp-config.php.', 0, $started );
+		$problem = TFWP_Settings::configuration_problem();
+		if ( '' !== $problem ) {
+			return self::result( 'error', $problem, 0, $started );
 		}
 
-		// The lock applies to a forced run too. Two runs share one staging table
-		// and, before this was fixed, one download path: the one that imported
-		// first read whatever the other had streamed so far and swapped a partial
-		// feed into the live table, which the 50% shrink guard is not tight enough
-		// to catch. "Sync now" while the hourly cron sync is mid-download is all
-		// it takes. A lock left behind by a killed run expires after LOCK_TTL.
-		if ( get_transient( self::LOCK ) ) {
+		// The lock applies to a forced run too. Two runs share one staging table:
+		// the one that finished first swapped in whatever the other had inserted
+		// so far, which the 50% shrink guard is not tight enough to catch. "Sync
+		// now" while the hourly cron sync is mid-download is all it takes.
+		//
+		// TFWP_Lock takes it in one database statement. The transient this
+		// replaced was a read followed by a write, and two requests arriving
+		// together both got through. A lock left by a killed run expires after
+		// LOCK_TTL.
+		$lock = TFWP_Lock::acquire( 'sync', self::LOCK_TTL );
+		if ( false === $lock ) {
 			return self::result( 'busy', 'A sync is already running.', 0, $started, false );
 		}
-		set_transient( self::LOCK, time(), self::LOCK_TTL );
 
+		// Held until every table and file this run touched has been dealt with.
+		// Releasing before the cleanup let the next run create its staging table
+		// and then have it dropped by this run's cleanup.
+		try {
+			return self::run_locked( $force, $manual, $accept_smaller, $started, $lock );
+		} finally {
+			TFWP_Lock::release( 'sync', $lock );
+		}
+	}
+
+	/**
+	 * The body of a sync. The caller holds the lock and releases it afterwards.
+	 *
+	 * @return array
+	 */
+	private static function run_locked( $force, $manual, $accept_smaller, $started, $lock ) {
 		// A full import is minutes of work on a slow host, and the default 30s
 		// limit would kill it partway through leaving the staging table behind.
 		if ( function_exists( 'set_time_limit' ) ) {
@@ -104,7 +137,6 @@ class TFWP_Sync {
 
 		$dir = self::working_dir();
 		if ( is_wp_error( $dir ) ) {
-			delete_transient( self::LOCK );
 			return self::result( 'error', $dir->get_error_message(), 0, $started );
 		}
 
@@ -114,26 +146,34 @@ class TFWP_Sync {
 
 		$file  = $dir . self::temp_filename();
 		$state = self::state();
-		$etag  = $force ? '' : (string) $state['etag'];
+		$floor = TFWP_Settings::min_confidence();
 
-		$response = TFWP_API::fetch_feed( self::FEED, $file, $etag, TFWP_Settings::min_confidence() );
+		// An ETag is a promise that we still hold what it describes. With an empty
+		// table that promise is false, and sending it gets back "304, nothing
+		// changed" forever while the site blocks nothing.
+		$etag = (string) $state['etag'];
+		if ( $force || 0 === TFWP_Store::table_count( 'blocklist' ) ) {
+			$etag = '';
+		}
+
+		$response = TFWP_API::fetch_feed( self::FEED, $file, $etag, $floor, $manual );
 
 		if ( is_wp_error( $response ) ) {
 			self::delete_file( $file );
-			delete_transient( self::LOCK );
 			return self::result( 'error', $response->get_error_message(), 0, $started );
 		}
 
 		if ( 304 === (int) $response['status'] ) {
 			self::delete_file( $file );
-			delete_transient( self::LOCK );
 
-			// Nothing changed upstream, so only the "we checked" timestamp moves.
+			// Nothing changed upstream, so only the "we checked" timestamps move.
 			// Deliberately not touching row count or last_run: the admin screen
 			// should keep showing when the blocklist itself was last rebuilt.
 			self::update_state(
 				array(
 					'last_checked' => time(),
+					'last_success' => time(),
+					'failures'     => 0,
 					'last_status'  => 'unchanged',
 					'last_error'   => '',
 				)
@@ -142,9 +182,17 @@ class TFWP_Sync {
 			return self::result( 'unchanged', 'Feed unchanged since the last sync.', (int) $state['rows'], $started, false );
 		}
 
-		$imported = self::import_file( $file );
+		// Changing the confidence floor changes how long the list is on purpose,
+		// so the shrink guard would refuse the very thing that was asked for.
+		$floor_changed = ( (int) $state['floor'] !== $floor ) && (int) $state['last_run'] > 0;
+
+		$imported = self::import_file(
+			$file,
+			! empty( $response['trailer'] ),
+			$accept_smaller || $floor_changed,
+			$lock
+		);
 		self::delete_file( $file );
-		delete_transient( self::LOCK );
 
 		if ( is_wp_error( $imported ) ) {
 			TFWP_Store::discard_import();
@@ -154,9 +202,14 @@ class TFWP_Sync {
 		self::update_state(
 			array(
 				'etag'         => (string) $response['etag'],
-				'rows'         => $imported,
+				'rows'         => $imported['rows'],
+				'floor'        => $floor,
+				'verified'     => $imported['verified'] ? 1 : 0,
+				'last_skipped' => $imported['skipped'],
 				'last_run'     => time(),
 				'last_checked' => time(),
+				'last_success' => time(),
+				'failures'     => 0,
 				'last_status'  => 'ok',
 				'last_error'   => '',
 				'duration'     => round( microtime( true ) - $started, 2 ),
@@ -165,7 +218,7 @@ class TFWP_Sync {
 
 		TFWP_Store::flush_count();
 
-		return self::result( 'ok', sprintf( 'Imported %d ranges.', $imported ), $imported, $started, false );
+		return self::result( 'ok', sprintf( 'Imported %d ranges.', $imported['rows'] ), $imported['rows'], $started, false );
 	}
 
 	/* ----------------------------------------------------------------- import */
@@ -174,9 +227,14 @@ class TFWP_Sync {
 	 * Stream a downloaded feed into the staging table and swap it in.
 	 *
 	 * @param string $file
-	 * @return int|WP_Error Rows imported.
+	 * @param bool   $expect_trailer The server promised a closing count line, so
+	 *                               its absence means the download was cut off.
+	 * @param bool   $accept_smaller Skip the shrink guard.
+	 * @param string $lock           Owner token of the sync lock, kept alive while
+	 *                               a long import runs.
+	 * @return array|WP_Error {rows:int, skipped:int, verified:bool}
 	 */
-	private static function import_file( $file ) {
+	private static function import_file( $file, $expect_trailer = false, $accept_smaller = false, $lock = '' ) {
 		if ( ! is_readable( $file ) ) {
 			return new WP_Error( 'tfwp_feed_missing', 'The downloaded feed could not be read.' );
 		}
@@ -195,6 +253,9 @@ class TFWP_Sync {
 		$rows     = 0;
 		$skipped  = 0;
 		$first    = true;
+		$entries  = 0;    // Lines the server would have counted.
+		$declared = null; // The count from the trailer, once seen.
+		$batches  = 0;
 
 		// Refuse over-broad CIDR rows before they become range queries that match
 		// every visitor. A poisoned 0.0.0.0/0 line is recoverable; importing it is not.
@@ -207,10 +268,24 @@ class TFWP_Sync {
 				$first = false;
 			}
 
+			if ( null !== $declared && '' !== trim( $line ) ) {
+				// Nothing may follow the trailer. If something does, the body was
+				// spliced or the count line is not where the server put it.
+				fclose( $handle ); // phpcs:ignore WordPress.WP.AlternativeFunctions
+				return new WP_Error( 'tfwp_feed_corrupt', 'The feed has data after its end marker, so it was not used.' );
+			}
+
+			if ( preg_match( '/^#\s*end\s+count=(\d+)\s*$/', trim( $line ), $match ) ) {
+				$declared = (int) $match[1];
+				continue;
+			}
+
 			$value = self::parse_line( $line );
 			if ( '' === $value ) {
 				continue;
 			}
+
+			++$entries;
 
 			$prefix = TFWP_IP::prefix_of( $value );
 			if ( null !== $prefix ) {
@@ -230,34 +305,77 @@ class TFWP_Sync {
 			$batch[] = $bounds;
 
 			if ( count( $batch ) >= self::BATCH ) {
-				$rows += TFWP_Store::insert_import_batch( $batch );
+				$inserted = TFWP_Store::insert_import_batch( $batch );
+				if ( false === $inserted ) {
+					fclose( $handle ); // phpcs:ignore WordPress.WP.AlternativeFunctions
+					return self::insert_failed();
+				}
+				$rows += $inserted;
 				$batch = array();
+
+				// A big list on a slow database can outlast the lock. Renew it as we
+				// go, and stop if it has been lost: another run owns the staging
+				// table now, and carrying on would corrupt its import.
+				if ( '' !== $lock && 0 === ( ++$batches % 50 ) && ! TFWP_Lock::extend( 'sync', $lock, self::LOCK_TTL ) ) {
+					fclose( $handle ); // phpcs:ignore WordPress.WP.AlternativeFunctions
+					return new WP_Error( 'tfwp_lock_lost', 'The sync lock was lost mid-import, so the import was abandoned.' );
+				}
 			}
 		}
 
+		// fgets returns false at end of file and on a read error alike. Without
+		// this check a disk or network-filesystem fault halfway through looked
+		// like a short but complete feed.
+		$read_error = ! feof( $handle );
 		fclose( $handle ); // phpcs:ignore WordPress.WP.AlternativeFunctions
 
+		if ( $read_error ) {
+			return new WP_Error( 'tfwp_feed_read', 'The downloaded feed could not be read to the end, so it was not used.' );
+		}
+
 		if ( ! empty( $batch ) ) {
-			$rows += TFWP_Store::insert_import_batch( $batch );
+			$inserted = TFWP_Store::insert_import_batch( $batch );
+			if ( false === $inserted ) {
+				return self::insert_failed();
+			}
+			$rows += $inserted;
+		}
+
+		// The count line is the only thing that arrives strictly after the last
+		// entry, so it is what proves the download is whole.
+		if ( $expect_trailer && null === $declared ) {
+			return new WP_Error(
+				'tfwp_feed_truncated',
+				sprintf( 'The feed download was cut off before its end marker (%d entries arrived), so it was not used.', $entries )
+			);
+		}
+		if ( null !== $declared && $declared !== $entries ) {
+			return new WP_Error(
+				'tfwp_feed_truncated',
+				sprintf( 'The feed says it has %d entries but %d arrived, so it was not used.', $declared, $entries )
+			);
 		}
 
 		if ( 0 === $rows ) {
 			return new WP_Error( 'tfwp_import_empty', 'The feed contained no usable addresses.' );
 		}
 
-		// The guard that matters. A download truncated by a timeout or a proxy
-		// looks exactly like a successful import of a much shorter feed, and
-		// swapping it in would quietly unblock most of the blocklist. Refusing
-		// leaves yesterday's list in place, which is the safe direction.
-		if ( $existing > 0 && $rows < (int) floor( $existing / 2 ) ) {
-			TFWP_Store::discard_import();
-
+		// A second line of defence for servers that send no count line: a download
+		// truncated by a timeout or a proxy looks exactly like a successful import
+		// of a much shorter feed, and swapping it in would quietly unblock most of
+		// the blocklist. Refusing leaves the previous list in place, which is the
+		// safe direction. Kept even for a verified feed, because a fault upstream
+		// can produce a short list that is complete and still wrong.
+		if ( ! $accept_smaller && $existing > 0 && $rows < (int) floor( $existing / 2 ) ) {
 			return new WP_Error(
 				'tfwp_import_shrunk',
 				sprintf(
-					'Refused to swap in %d ranges, less than half the %d already stored. The download was probably truncated.',
+					'Refused to swap in %1$d ranges, less than half the %2$d already stored. %3$s If the smaller list is expected, use "Accept smaller feed" on the Status page or run: wp tfwp sync --accept-smaller',
 					$rows,
-					$existing
+					$existing,
+					( null !== $declared )
+						? 'The download itself is complete, so the list upstream really is that much shorter.'
+						: 'The download was probably truncated.'
 				)
 			);
 		}
@@ -266,11 +384,22 @@ class TFWP_Sync {
 			return new WP_Error( 'tfwp_import_swap', 'The staged blocklist could not be swapped in.' );
 		}
 
-		if ( $skipped > 0 ) {
-			self::update_state( array( 'last_skipped' => $skipped ) );
-		}
+		return array(
+			'rows'     => $rows,
+			'skipped'  => $skipped,
+			'verified' => null !== $declared,
+		);
+	}
 
-		return $rows;
+	private static function insert_failed() {
+		global $wpdb;
+
+		$detail = ( isset( $wpdb->last_error ) && '' !== (string) $wpdb->last_error ) ? ' Database said: ' . substr( (string) $wpdb->last_error, 0, 200 ) : '';
+
+		return new WP_Error(
+			'tfwp_import_insert',
+			'Writing the new blocklist failed partway through, so the previous list was kept.' . $detail
+		);
 	}
 
 	/**
@@ -321,6 +450,16 @@ class TFWP_Sync {
 			'last_error'   => '',
 			'last_skipped' => 0,
 			'duration'     => 0,
+			// When the API last answered properly, whether or not the list changed.
+			// last_run only moves on a rebuild, so on its own it cannot tell "the
+			// feed has been quiet" from "we have not reached the server in a week".
+			'last_success' => 0,
+			// Consecutive failed syncs.
+			'failures'     => 0,
+			// The min_confidence the stored list was built with.
+			'floor'        => 0,
+			// 1 when the last import was checked against the server's own count.
+			'verified'     => 0,
 		);
 
 		$state = get_option( self::STATE_OPTION, array() );
@@ -357,14 +496,17 @@ class TFWP_Sync {
 		$duration = round( microtime( true ) - $started, 2 );
 
 		if ( $persist ) {
-			self::update_state(
-				array(
-					'last_checked' => time(),
-					'last_status'  => $status,
-					'last_error'   => ( 'error' === $status ) ? $message : '',
-					'duration'     => $duration,
-				)
+			$patch = array(
+				'last_checked' => time(),
+				'last_status'  => $status,
+				'last_error'   => ( 'error' === $status ) ? $message : '',
+				'duration'     => $duration,
 			);
+			if ( 'error' === $status ) {
+				$current           = self::state();
+				$patch['failures'] = (int) $current['failures'] + 1;
+			}
+			self::update_state( $patch );
 		}
 
 		return array(
@@ -375,6 +517,43 @@ class TFWP_Sync {
 		);
 	}
 
+	/**
+	 * Seconds since the API last answered a sync, or null if it never has.
+	 *
+	 * @return int|null
+	 */
+	public static function feed_age() {
+		$state = self::state();
+		$last  = max( (int) $state['last_success'], (int) $state['last_run'] );
+
+		return $last > 0 ? max( 0, time() - $last ) : null;
+	}
+
+	/**
+	 * Has the blocklist gone too long without a successful sync?
+	 *
+	 * A stale list keeps blocking what it knew about and misses everything
+	 * since, and nothing on the front of the site shows it. Three missed
+	 * intervals, and never less than a day, before it is called stale: one
+	 * failed hourly run is not news.
+	 *
+	 * @return bool
+	 */
+	public static function is_stale() {
+		if ( ! TFWP_Settings::configured() || TFWP_Failsafe::is_disabled() ) {
+			return false;
+		}
+
+		$age = self::feed_age();
+		if ( null === $age ) {
+			return false;
+		}
+
+		$limit = (int) apply_filters( 'tfwp_stale_after', DAY_IN_SECONDS );
+
+		return $age > max( HOUR_IN_SECONDS, $limit );
+	}
+
 	/* --------------------------------------------------------------- filesystem */
 
 	/**
@@ -383,6 +562,13 @@ class TFWP_Sync {
 	 * @return string|WP_Error Trailing-slashed path.
 	 */
 	public static function working_dir() {
+		$private = self::private_dir();
+		if ( '' !== $private ) {
+			return $private;
+		}
+
+		// Fallback: the plugin's folder under uploads, with the guards below. It
+		// is web-served, so it is only used when nothing private is writable.
 		$uploads = wp_upload_dir();
 		if ( ! empty( $uploads['error'] ) ) {
 			return new WP_Error( 'tfwp_uploads', (string) $uploads['error'] );
@@ -407,6 +593,61 @@ class TFWP_Sync {
 		}
 
 		return $dir;
+	}
+
+	/**
+	 * A directory for the feed download that no web server will serve.
+	 *
+	 * The download is the whole blocklist in plain text. Under uploads it was
+	 * one guessed filename away from anyone, protected by an .htaccess that
+	 * nginx ignores. TFWP_DATA_DIR names a directory outright; otherwise the
+	 * system temp directory is used, in a per-site subfolder, as long as it is
+	 * really outside the site.
+	 *
+	 * @return string Trailing-slashed path, or '' when none is usable.
+	 */
+	private static function private_dir() {
+		$candidates = array();
+		if ( defined( 'TFWP_DATA_DIR' ) && TFWP_DATA_DIR ) {
+			$candidates[] = rtrim( (string) TFWP_DATA_DIR, '/\\' ) . '/';
+		} else {
+			$temp = function_exists( 'sys_get_temp_dir' ) ? (string) sys_get_temp_dir() : '';
+			if ( '' !== $temp && ! self::is_inside_site( $temp ) ) {
+				$candidates[] = rtrim( $temp, '/\\' ) . '/tfwp-' . substr( md5( wp_salt( 'nonce' ) . ABSPATH ), 0, 16 ) . '/';
+			}
+		}
+
+		foreach ( $candidates as $dir ) {
+			if ( ! is_dir( $dir ) && ! @mkdir( $dir, 0700, true ) && ! is_dir( $dir ) ) { // phpcs:ignore WordPress.PHP.NoSilencedErrors,WordPress.WP.AlternativeFunctions
+				continue;
+			}
+			if ( is_writable( $dir ) ) { // phpcs:ignore WordPress.WP.AlternativeFunctions
+				return $dir;
+			}
+		}
+
+		return '';
+	}
+
+	/**
+	 * Is this path inside the WordPress install or its content directory?
+	 */
+	private static function is_inside_site( $path ) {
+		$real = realpath( $path );
+		$path = wp_normalize_path( false !== $real ? $real : $path );
+
+		$roots = array( ABSPATH );
+		if ( defined( 'WP_CONTENT_DIR' ) ) {
+			$roots[] = WP_CONTENT_DIR;
+		}
+		foreach ( $roots as $root ) {
+			$real_root = realpath( $root );
+			$root      = trailingslashit( wp_normalize_path( false !== $real_root ? $real_root : $root ) );
+			if ( 0 === strpos( trailingslashit( $path ), $root ) ) {
+				return true;
+			}
+		}
+		return false;
 	}
 
 	/**

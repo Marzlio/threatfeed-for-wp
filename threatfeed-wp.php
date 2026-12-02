@@ -3,7 +3,7 @@
  * Plugin Name: Threatfeed WP
  * Plugin URI:  https://github.com/Marzlio/threatfeed-for-wp
  * Description: Blocks traffic from addresses on your Threatfeed blocklist and reports attackers back, so a detection on one site protects the rest.
- * Version:     0.1.8
+ * Version:     0.1.9
  * Requires PHP: 7.4
  * Requires at least: 5.8
  * Author:      Threatfeed
@@ -15,7 +15,7 @@ if ( ! defined( 'ABSPATH' ) ) {
 	exit;
 }
 
-define( 'TFWP_VERSION', '0.1.8' );
+define( 'TFWP_VERSION', '0.1.9' );
 define( 'TFWP_FILE', __FILE__ );
 define( 'TFWP_DIR', plugin_dir_path( __FILE__ ) );
 define( 'TFWP_URL', plugin_dir_url( __FILE__ ) );
@@ -24,9 +24,11 @@ require_once TFWP_DIR . 'includes/loader.php';
 
 tfwp_load_core();
 
+require_once TFWP_DIR . 'includes/class-tfwp-lock.php';
 require_once TFWP_DIR . 'includes/class-tfwp-sync.php';
 require_once TFWP_DIR . 'includes/class-tfwp-lookup.php';
 require_once TFWP_DIR . 'includes/class-tfwp-reporter.php';
+require_once TFWP_DIR . 'includes/class-tfwp-heartbeat.php';
 // Not in includes/loader.php on purpose: nothing in the exporter belongs on the
 // request path, and the must-use loader must not pull it in.
 require_once TFWP_DIR . 'includes/class-tfwp-export.php';
@@ -58,6 +60,7 @@ add_action(
 		TFWP_Jail_Manager::boot();
 		TFWP_Sync::boot();
 		TFWP_Reporter::boot();
+		TFWP_Heartbeat::boot();
 	},
 	1
 );

@@ -162,6 +162,65 @@ class TFWP_IP {
 	}
 
 	/**
+	 * Is this a native IPv6 address (not an IPv4 one written in IPv6 form)?
+	 */
+	public static function is_native_v6( $ip ) {
+		if ( ! self::is_valid( $ip ) ) {
+			return false;
+		}
+		$packed = @inet_pton( $ip );
+		return false !== $packed && 16 === strlen( $packed ) && 0 !== strncmp( $packed, self::V4_PREFIX, 12 );
+	}
+
+	/**
+	 * Prefix length IPv6 visitors are grouped by. 64 unless filtered; 128 turns
+	 * grouping off.
+	 */
+	public static function v6_prefix() {
+		$prefix = function_exists( 'apply_filters' ) ? (int) apply_filters( 'tfwp_ipv6_prefix', 64 ) : 64;
+		return ( $prefix >= 32 && $prefix <= 128 ) ? $prefix : 64;
+	}
+
+	/**
+	 * Who to hold responsible: the address itself for IPv4, the /64 for IPv6.
+	 *
+	 * One IPv6 customer is handed a /64 at the least, which is more addresses
+	 * than the whole of IPv4 squared. Counting and banning single IPv6 addresses
+	 * therefore does nothing: an attacker uses a fresh one for every request, no
+	 * jail ever reaches its threshold, and a ban is left behind the moment it is
+	 * written. The /64 is the smallest unit that actually identifies a
+	 * subscriber, so jails count it, bans cover it and reports name it.
+	 *
+	 * Returned as the network's first address (2001:db8:1:2::), which is itself
+	 * a valid address, so everything that stores or compares addresses works on
+	 * it unchanged.
+	 *
+	 * @param string $ip
+	 * @return string The actor address, or $ip unchanged when it is not IPv6.
+	 */
+	public static function actor( $ip ) {
+		if ( ! self::is_native_v6( $ip ) ) {
+			return $ip;
+		}
+		$prefix = self::v6_prefix();
+		if ( $prefix >= 128 ) {
+			return $ip;
+		}
+		$network = @inet_ntop( self::apply_mask( inet_pton( $ip ), $prefix, false ) );
+		return ( false === $network ) ? $ip : $network;
+	}
+
+	/**
+	 * How to show an actor to a person: IPv6 networks with their prefix.
+	 */
+	public static function label( $ip ) {
+		if ( self::is_native_v6( $ip ) && self::v6_prefix() < 128 && self::actor( $ip ) === $ip ) {
+			return $ip . '/' . self::v6_prefix();
+		}
+		return (string) $ip;
+	}
+
+	/**
 	 * Pack an address into the 16-byte form used for range comparison.
 	 *
 	 * IPv4 is mapped into IPv6 space rather than stored as four bytes, because

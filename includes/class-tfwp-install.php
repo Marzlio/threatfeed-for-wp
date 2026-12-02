@@ -14,7 +14,7 @@ if ( ! defined( 'ABSPATH' ) ) {
 class TFWP_Install {
 
 	const DB_VERSION_OPTION = 'tfwp_db_version';
-	const DB_VERSION        = 2;
+	const DB_VERSION        = 3;
 
 	/**
 	 * Cron hooks, with the schedule each one runs on.
@@ -27,6 +27,7 @@ class TFWP_Install {
 	const EVENTS = array(
 		'tfwp_sync'         => 'tfwp_hourly',
 		'tfwp_report_flush' => 'tfwp_5min',
+		'tfwp_heartbeat'    => 'tfwp_15min',
 		'tfwp_cleanup'      => 'tfwp_daily',
 		'tfwp_export_cron'  => 'tfwp_daily',
 	);
@@ -38,6 +39,7 @@ class TFWP_Install {
 		'events'           => 'tfwp_events',
 		'bans'             => 'tfwp_bans',
 		'report_queue'     => 'tfwp_report_queue',
+		'log'              => 'tfwp_log',
 	);
 
 	/**
@@ -113,12 +115,47 @@ class TFWP_Install {
 		);
 	}
 
-	public static function activate() {
+	public static function activate( $network_wide = false ) {
+		// Network activation runs this once, on the main site, and never creates
+		// the tables or cron events on the other sites -- so they would load a
+		// firewall with no blocklist and no sync, and look protected. Each site
+		// has its own tables, bans and settings, so it is activated per site.
+		if ( $network_wide && function_exists( 'is_multisite' ) && is_multisite() ) {
+			if ( function_exists( 'deactivate_plugins' ) && defined( 'TFWP_FILE' ) ) {
+				deactivate_plugins( plugin_basename( TFWP_FILE ), true, true );
+			}
+			wp_die(
+				esc_html( 'Threatfeed WP cannot be network-activated. Activate it on each site that should be protected: every site keeps its own blocklist, bans and settings.' ),
+				esc_html( 'Threatfeed WP' ),
+				array( 'back_link' => true )
+			);
+		}
+
 		self::create_tables();
 		self::seed_admin_allowlist();
 		self::schedule_events();
 
-		update_option( self::DB_VERSION_OPTION, self::DB_VERSION, false );
+		if ( self::schema_ready() ) {
+			update_option( self::DB_VERSION_OPTION, self::DB_VERSION, false );
+		}
+	}
+
+	/**
+	 * Did dbDelta actually leave every table in place?
+	 *
+	 * dbDelta reports nothing useful on failure. Recording the schema version
+	 * anyway meant a site where table creation failed (no CREATE privilege, a
+	 * full disk) was marked up to date and never tried again.
+	 *
+	 * @return bool
+	 */
+	public static function schema_ready() {
+		foreach ( array( 'blocklist', 'events', 'bans', 'report_queue', 'log' ) as $short ) {
+			if ( ! self::table_exists( $short ) ) {
+				return false;
+			}
+		}
+		return true;
 	}
 
 	/**
@@ -143,10 +180,22 @@ class TFWP_Install {
 			return;
 		}
 
+		// dbDelta is expensive, and this runs on every admin page load until it
+		// succeeds. If it keeps failing, try once every ten minutes, not once per
+		// click.
+		if ( get_transient( 'tfwp_schema_retry' ) ) {
+			return;
+		}
+
 		self::create_tables();
 		self::schedule_events();
 
-		update_option( self::DB_VERSION_OPTION, self::DB_VERSION, false );
+		if ( self::schema_ready() ) {
+			update_option( self::DB_VERSION_OPTION, self::DB_VERSION, false );
+			delete_transient( 'tfwp_schema_retry' );
+		} else {
+			set_transient( 'tfwp_schema_retry', 1, 10 * MINUTE_IN_SECONDS );
+		}
 	}
 
 	/* ----------------------------------------------------------------- schema */
@@ -179,6 +228,7 @@ class TFWP_Install {
 		$events       = self::table( 'events' );
 		$bans         = self::table( 'bans' );
 		$report_queue = self::table( 'report_queue' );
+		$log          = self::table( 'log' );
 
 		$statements = array();
 
@@ -237,6 +287,22 @@ class TFWP_Install {
 			PRIMARY KEY  (id),
 			UNIQUE KEY ip_cat (ip_text, category),
 			KEY created (created_at)
+		) {$charset};";
+
+		// The decision log. Append-only, pruned to a fixed number of rows by the
+		// daily cleanup. The second key is what makes "have we just logged this
+		// same decision for this address" a single index probe.
+		$statements[] = "CREATE TABLE {$log} (
+			id bigint(20) unsigned NOT NULL AUTO_INCREMENT,
+			created_at int(10) unsigned NOT NULL,
+			action varchar(40) NOT NULL,
+			mode varchar(10) NOT NULL DEFAULT '',
+			ip_text varchar(45) NOT NULL DEFAULT '',
+			reason varchar(255) NULL,
+			uri varchar(255) NULL,
+			extra text NULL,
+			PRIMARY KEY  (id),
+			KEY ip_action_time (ip_text, action, created_at)
 		) {$charset};";
 
 		return $statements;
@@ -311,7 +377,21 @@ class TFWP_Install {
 
 	public static function clear_events() {
 		foreach ( array_keys( self::EVENTS ) as $hook ) {
-			wp_clear_scheduled_hook( $hook );
+			// wp_clear_scheduled_hook() only removes events whose arguments match
+			// the ones given, and the reporter's one-minute priority flush is
+			// scheduled with an argument. Clearing with none left that event
+			// behind to fire after deactivation. This removes every event on the
+			// hook whatever its arguments.
+			if ( function_exists( 'wp_unschedule_hook' ) ) {
+				wp_unschedule_hook( $hook );
+			} else {
+				wp_clear_scheduled_hook( $hook );
+			}
+		}
+
+		// A "Sync now" that was queued but has not run yet.
+		if ( function_exists( 'wp_unschedule_hook' ) ) {
+			wp_unschedule_hook( 'tfwp_sync_now' );
 		}
 	}
 
@@ -367,6 +447,8 @@ class TFWP_Install {
 			$queue = self::table( 'report_queue' );
 			$wpdb->query( $wpdb->prepare( "DELETE FROM {$queue} WHERE created_at < %d", $now - ( 7 * DAY_IN_SECONDS ) ) ); // phpcs:ignore WordPress.DB
 		}
+
+		TFWP_Failsafe::prune_log();
 
 		// Guarded because the core loader does not pull in the sync class: cleanup
 		// is reachable from WP-CLI and from cron, but not every path has it.

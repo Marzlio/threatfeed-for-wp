@@ -172,6 +172,14 @@ abstract class TFWP_Jail {
 			return false;
 		}
 
+		// From here on the unit is the actor: the address for IPv4, the /64 for
+		// IPv6. The allowlist check above used the real address on purpose.
+		$observed = $ip;
+		$ip       = TFWP_IP::actor( $ip );
+		if ( $observed !== $ip ) {
+			$context = trim( $context . ' addr=' . $observed );
+		}
+
 		// Cap the weight so a bad filter or a hostile plugin cannot make one
 		// observation trip every jail on the site.
 		$weight = max( 1, min( 1000, (int) $weight ) );

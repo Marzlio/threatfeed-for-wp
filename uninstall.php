@@ -16,8 +16,9 @@ if ( ! defined( 'WP_UNINSTALL_PLUGIN' ) ) {
 
 global $wpdb;
 
-foreach ( array( 'tfwp_sync', 'tfwp_report_flush', 'tfwp_cleanup', 'tfwp_export_cron' ) as $tfwp_hook ) {
-	wp_clear_scheduled_hook( $tfwp_hook );
+foreach ( array( 'tfwp_sync', 'tfwp_sync_now', 'tfwp_heartbeat', 'tfwp_report_flush', 'tfwp_cleanup', 'tfwp_export_cron' ) as $tfwp_hook ) {
+	// Every event on the hook, whatever arguments it was scheduled with.
+	wp_unschedule_hook( $tfwp_hook );
 }
 
 // tfwp_blocklist_old only exists if a rename was interrupted mid-swap, but a
@@ -29,6 +30,7 @@ $tfwp_tables = array(
 	'tfwp_events',
 	'tfwp_bans',
 	'tfwp_report_queue',
+	'tfwp_log',
 );
 
 foreach ( $tfwp_tables as $tfwp_suffix ) {
@@ -36,7 +38,7 @@ foreach ( $tfwp_tables as $tfwp_suffix ) {
 	$wpdb->query( "DROP TABLE IF EXISTS {$tfwp_table}" ); // phpcs:ignore WordPress.DB
 }
 
-foreach ( array( 'tfwp_settings', 'tfwp_db_version', 'tfwp_sync_state', 'tfwp_decision_log', 'tfwp_report_state', 'tfwp_cleanup_at' ) as $tfwp_option ) {
+foreach ( array( 'tfwp_settings', 'tfwp_db_version', 'tfwp_sync_state', 'tfwp_decision_log', 'tfwp_report_state', 'tfwp_cleanup_at', 'tfwp_report_pending_batch', 'tfwp_lock_sync', 'tfwp_lock_report', 'tfwp_lock_export', 'tfwp_sync_requested', 'tfwp_heartbeat_state' ) as $tfwp_option ) {
 	delete_option( $tfwp_option );
 }
 
@@ -51,11 +53,36 @@ $wpdb->query( // phpcs:ignore WordPress.DB
 	)
 );
 
-// With a persistent object cache the transients above never reached the options
-// table, and their names cannot be enumerated. A flush is blunt but it is the
-// only way to be sure nothing of ours survives.
-if ( function_exists( 'wp_cache_flush' ) ) {
-	wp_cache_flush();
+// The updater keeps its release check in a site transient, which is stored
+// under a different name: in options on a single site, in sitemeta on multisite.
+$wpdb->query( // phpcs:ignore WordPress.DB
+	$wpdb->prepare(
+		"DELETE FROM {$wpdb->options} WHERE option_name LIKE %s OR option_name LIKE %s",
+		'_site_transient_' . $tfwp_like,
+		'_site_transient_timeout_' . $tfwp_like
+	)
+);
+if ( is_multisite() && ! empty( $wpdb->sitemeta ) ) {
+	$wpdb->query( // phpcs:ignore WordPress.DB
+		$wpdb->prepare(
+			"DELETE FROM {$wpdb->sitemeta} WHERE meta_key LIKE %s OR meta_key LIKE %s",
+			'_site_transient_' . $tfwp_like,
+			'_site_transient_timeout_' . $tfwp_like
+		)
+	);
+}
+
+// With a persistent object cache the transients never reached the database.
+// The ones with fixed names are deleted by name. This used to flush the whole
+// object cache instead, which on a shared Redis or Memcached empties every
+// other plugin's cache, and on some hosts every other site's. The only entries
+// left behind are cached lookup verdicts, which are keyed by a hash, cannot be
+// listed, and expire on their own within twelve hours.
+foreach ( array( 'tfwp_breaker_feed', 'tfwp_breaker_lookup', 'tfwp_breaker_report', 'tfwp_blocklist_count', 'tfwp_export_lock', 'tfwp_sync_lock', 'tfwp_report_shutdown_flush', 'tfwp_schema_retry', 'tfwp_heartbeat_unsupported' ) as $tfwp_transient ) {
+	delete_transient( $tfwp_transient );
+}
+foreach ( array( 'tfwp_github_release', 'tfwp_github_release_error' ) as $tfwp_transient ) {
+	delete_site_transient( $tfwp_transient );
 }
 
 // Downloaded feeds. Only the files this plugin writes are removed, never the

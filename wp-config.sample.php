@@ -15,6 +15,11 @@
 define( 'TFWP_API_URL', 'https://threatfeed.example.com' ); // no trailing slash
 define( 'TFWP_API_KEY', 'your-client-api-key' );             // never a staff token
 
+// TFWP_API_URL must be https. Plain http is refused, because the key and the
+// blocklist would travel unencrypted. Only for a private link (a Threatfeed
+// container on the same Docker network):
+// define( 'TFWP_ALLOW_HTTP_API', true );
+
 // --- Mode / kill switch ---
 // define( 'TFWP_MODE', 'monitor' );   // or 'enforce'; overrides the admin setting
 // define( 'TFWP_DISABLE', true );     // halt enforcement, jails, reporting and sync
@@ -32,10 +37,16 @@ define( 'TFWP_API_KEY', 'your-client-api-key' );             // never a staff to
 // define( 'TFWP_REPORT_ALERT_TO', 'you@example.com' );
 
 // --- Edge export (optional) ---
+// The nginx include path can only be set here, not on the admin screen.
 // define( 'TFWP_EXPORT_NGINX_PATH', '/etc/nginx/conf.d/tfwp-deny.conf' );
 // define( 'TFWP_CF_API_TOKEN', '' );    // Cloudflare rules-list write token
 // define( 'TFWP_CF_ACCOUNT_ID', '' );
 // define( 'TFWP_CF_LIST_ID', '' );
+
+// --- Working files (optional) ---
+// Where the feed is downloaded while it is imported. Defaults to a private folder
+// in the system temp directory, outside the web root.
+// define( 'TFWP_DATA_DIR', '/var/lib/threatfeed-wp' );
 
 // --- Must-use loader only (when the plugin is not in wp-content/plugins/threatfeed-wp) ---
 // define( 'TFWP_PLUGIN_DIR', '/var/www/example.com/private/threatfeed-wp' );

@@ -20,6 +20,9 @@ class TFWP_API {
 	const BREAKER_BASE      = 300;  // 5 minutes
 	const BREAKER_MAX       = 1800; // 30 minutes
 
+	/** Wait this long after a 429 or 503 that names no Retry-After. */
+	const DEFAULT_RETRY_AFTER = 60;
+
 	/**
 	 * Download a feed to a local file, honouring ETag.
 	 *
@@ -27,11 +30,16 @@ class TFWP_API {
 	 * @param string $destination    Absolute path to write to.
 	 * @param string $etag           Previous ETag, or '' for a full fetch.
 	 * @param int    $min_confidence Confidence floor.
+	 * @param bool   $ignore_breaker Try even while the breaker is open. For a
+	 *                               person pressing "Sync now", who needs the
+	 *                               real answer rather than "paused".
 	 *
-	 * @return array|WP_Error {status:int, etag:string, file:string}
+	 * @return array|WP_Error {status:int, etag:string, file:string, trailer:bool}
 	 */
-	public static function fetch_feed( $feed_type, $destination, $etag = '', $min_confidence = 0 ) {
-		$query = array();
+	public static function fetch_feed( $feed_type, $destination, $etag = '', $min_confidence = 0, $ignore_breaker = false ) {
+		// Ask for the closing "# end count=N" line. A server that predates it
+		// ignores the parameter and says so by not sending X-Feed-Trailer.
+		$query = array( 'trailer' => 1 );
 		if ( $min_confidence > 0 ) {
 			$query['min_confidence'] = $min_confidence;
 		}
@@ -40,11 +48,12 @@ class TFWP_API {
 		if ( is_wp_error( $url ) ) {
 			return $url;
 		}
-		if ( self::breaker_open( 'feed' ) ) {
-			return new WP_Error( 'tfwp_breaker_open', 'Feed requests are paused after repeated failures.' );
+		if ( ! $ignore_breaker && self::breaker_open( 'feed' ) ) {
+			return self::breaker_error( 'feed', 'Feed requests are paused' );
 		}
 
-		$headers = self::headers();
+		$headers           = self::headers();
+		$headers['Accept'] = 'text/plain';
 		if ( '' !== $etag ) {
 			$headers['If-None-Match'] = $etag;
 		}
@@ -52,6 +61,9 @@ class TFWP_API {
 		// Not wp_safe_remote_get: that rejects private addresses, and a
 		// self-hosted Threatfeed commonly sits on one. The URL is a wp-config
 		// constant, not anything a request can influence.
+		//
+		// No redirects: the API key is in the request, and a redirect would hand
+		// it to wherever the response pointed.
 		$response = wp_remote_get(
 			$url,
 			array(
@@ -60,12 +72,12 @@ class TFWP_API {
 				'stream'      => true,
 				'filename'    => $destination,
 				'user-agent'  => self::user_agent(),
-				'redirection' => 2,
+				'redirection' => 0,
 			)
 		);
 
 		if ( is_wp_error( $response ) ) {
-			self::breaker_fail( 'feed' );
+			self::breaker_fail( 'feed', $response->get_error_message() );
 			return $response;
 		}
 
@@ -74,26 +86,48 @@ class TFWP_API {
 		if ( 304 === $code ) {
 			self::breaker_reset( 'feed' );
 			return array(
-				'status' => 304,
-				'etag'   => $etag,
-				'file'   => $destination,
+				'status'  => 304,
+				'etag'    => $etag,
+				'file'    => $destination,
+				'trailer' => false,
 			);
 		}
 
 		if ( 200 !== $code ) {
-			self::breaker_fail( 'feed' );
-			return new WP_Error(
-				'tfwp_feed_http_' . $code,
-				sprintf( 'Feed request returned HTTP %d.', $code )
-			);
+			// With stream=true the body went to the file, not the response.
+			$body = '';
+			if ( is_readable( $destination ) ) {
+				$body = (string) file_get_contents( $destination, false, null, 0, 600 ); // phpcs:ignore WordPress.WP.AlternativeFunctions
+			}
+			return self::http_error( $code, $response, 'feed', $body, 'tfwp_feed_http_' );
+		}
+
+		// A response with a declared length that arrived short was cut off. Only
+		// comparable when the body was not compressed in transit; the trailer
+		// line covers the streamed and compressed cases.
+		$declared = wp_remote_retrieve_header( $response, 'content-length' );
+		$encoding = wp_remote_retrieve_header( $response, 'content-encoding' );
+		if ( '' !== (string) $declared && '' === (string) $encoding && is_numeric( $declared ) ) {
+			clearstatcache( true, $destination );
+			$actual = file_exists( $destination ) ? (int) filesize( $destination ) : 0;
+			if ( $actual !== (int) $declared ) {
+				$message = sprintf(
+					'The feed download was cut short: %d of %d bytes arrived.',
+					$actual,
+					(int) $declared
+				);
+				self::breaker_fail( 'feed', $message );
+				return new WP_Error( 'tfwp_feed_truncated', $message );
+			}
 		}
 
 		self::breaker_reset( 'feed' );
 
 		return array(
-			'status' => 200,
-			'etag'   => (string) wp_remote_retrieve_header( $response, 'etag' ),
-			'file'   => $destination,
+			'status'  => 200,
+			'etag'    => (string) wp_remote_retrieve_header( $response, 'etag' ),
+			'file'    => $destination,
+			'trailer' => '' !== (string) wp_remote_retrieve_header( $response, 'x-feed-trailer' ),
 		);
 	}
 
@@ -109,7 +143,7 @@ class TFWP_API {
 			return array();
 		}
 		if ( self::breaker_open( 'lookup' ) ) {
-			return new WP_Error( 'tfwp_breaker_open', 'Lookups are paused after repeated failures.' );
+			return self::breaker_error( 'lookup', 'Lookups are paused' );
 		}
 
 		$url = self::url( '/api/client/lookup', array( 'values' => implode( ',', $values ) ) );
@@ -120,9 +154,10 @@ class TFWP_API {
 		$response = wp_remote_get(
 			$url,
 			array(
-				'headers'    => self::headers(),
-				'timeout'    => (int) apply_filters( 'tfwp_lookup_timeout', 3 ),
-				'user-agent' => self::user_agent(),
+				'headers'     => self::headers(),
+				'timeout'     => (int) apply_filters( 'tfwp_lookup_timeout', 3 ),
+				'user-agent'  => self::user_agent(),
+				'redirection' => 0,
 			)
 		);
 
@@ -146,15 +181,18 @@ class TFWP_API {
 	/**
 	 * Submit observations. Batching is the caller's job.
 	 *
-	 * @param array $items Each {value, value_type, category, reason, evidence}.
+	 * @param array  $items    Each {value, value_type, category, reason, evidence}.
+	 * @param string $batch_id Stable id for this batch. Sending it again makes the
+	 *                         server return its first answer instead of recording
+	 *                         the reports a second time.
 	 * @return array|WP_Error
 	 */
-	public static function report( array $items ) {
+	public static function report( array $items, $batch_id = '' ) {
 		if ( empty( $items ) ) {
 			return array();
 		}
 		if ( self::breaker_open( 'report' ) ) {
-			return new WP_Error( 'tfwp_breaker_open', 'Reporting is paused after repeated failures.' );
+			return self::breaker_error( 'report', 'Reporting is paused' );
 		}
 
 		$url = self::url( '/api/client/report' );
@@ -166,18 +204,84 @@ class TFWP_API {
 			'source_host' => self::source_host(),
 			'reports'     => array_values( $items ),
 		);
+		if ( '' !== (string) $batch_id ) {
+			$payload['batch_id'] = (string) $batch_id;
+		}
 
 		$response = wp_remote_post(
 			$url,
 			array(
-				'headers'    => array_merge( self::headers(), array( 'Content-Type' => 'application/json' ) ),
-				'body'       => wp_json_encode( $payload ),
-				'timeout'    => (int) apply_filters( 'tfwp_report_timeout', 10 ),
-				'user-agent' => self::user_agent(),
+				'headers'     => array_merge( self::headers(), array( 'Content-Type' => 'application/json' ) ),
+				'body'        => wp_json_encode( $payload ),
+				'timeout'     => (int) apply_filters( 'tfwp_report_timeout', 10 ),
+				'user-agent'  => self::user_agent(),
+				'redirection' => 0,
 			)
 		);
 
 		return self::decode( $response, 'report' );
+	}
+
+	/**
+	 * Tell the server this site is alive and how it is doing.
+	 *
+	 * Deliberately outside the circuit breaker and with a short timeout: it is
+	 * the least important call there is, and a failure here must never pause
+	 * feed syncs or reports, or be paused by them.
+	 *
+	 * @param array $payload
+	 * @return array|WP_Error
+	 */
+	public static function heartbeat( array $payload ) {
+		$url = self::url( '/api/client/heartbeat' );
+		if ( is_wp_error( $url ) ) {
+			return $url;
+		}
+
+		$response = wp_remote_post(
+			$url,
+			array(
+				'headers'     => array_merge( self::headers(), array( 'Content-Type' => 'application/json' ) ),
+				'body'        => wp_json_encode( $payload ),
+				'timeout'     => (int) apply_filters( 'tfwp_heartbeat_timeout', 5 ),
+				'user-agent'  => self::user_agent(),
+				'redirection' => 0,
+			)
+		);
+
+		if ( is_wp_error( $response ) ) {
+			return $response;
+		}
+
+		$code = (int) wp_remote_retrieve_response_code( $response );
+		if ( $code < 200 || $code >= 300 ) {
+			return new WP_Error(
+				'tfwp_heartbeat_http_' . $code,
+				sprintf( 'Heartbeat was answered with HTTP %d.', $code ),
+				array( 'status' => $code )
+			);
+		}
+
+		$decoded = json_decode( (string) wp_remote_retrieve_body( $response ), true );
+		return is_array( $decoded ) ? $decoded : array();
+	}
+
+	/**
+	 * Did the server refuse this request because of what was in it?
+	 *
+	 * True only for the answers that will be the same however often the request
+	 * is repeated: malformed, too large, failed validation. An outage, a
+	 * throttle, a rejected key or a paused breaker say nothing about the payload,
+	 * and the same rows may well be accepted once the cause is fixed.
+	 *
+	 * @param WP_Error $error
+	 * @return bool
+	 */
+	public static function is_payload_error( $error ) {
+		if ( ! is_wp_error( $error ) ) {
+			return false;
+		}
+		return in_array( $error->get_error_code(), array( 'tfwp_http_400', 'tfwp_http_413', 'tfwp_http_422' ), true );
 	}
 
 	/**
@@ -187,37 +291,133 @@ class TFWP_API {
 	 */
 	private static function decode( $response, $bucket ) {
 		if ( is_wp_error( $response ) ) {
-			self::breaker_fail( $bucket );
+			self::breaker_fail( $bucket, $response->get_error_message() );
 			return $response;
 		}
 
 		$code = (int) wp_remote_retrieve_response_code( $response );
+		$body = (string) wp_remote_retrieve_body( $response );
+
 		if ( $code < 200 || $code >= 300 ) {
-			// 4xx other than throttling is a configuration problem, not an outage,
-			// so it counts against the breaker too: retrying a bad key at full rate
-			// helps nobody.
-			self::breaker_fail( $bucket );
-			return new WP_Error(
-				'tfwp_http_' . $code,
-				sprintf( 'Threatfeed API returned HTTP %d.', $code ),
-				array( 'body' => substr( (string) wp_remote_retrieve_body( $response ), 0, 500 ) )
-			);
+			return self::http_error( $code, $response, $bucket, $body );
 		}
 
-		$decoded = json_decode( (string) wp_remote_retrieve_body( $response ), true );
+		$decoded = json_decode( $body, true );
 		if ( ! is_array( $decoded ) ) {
-			self::breaker_fail( $bucket );
-			return new WP_Error( 'tfwp_bad_json', 'Threatfeed API returned a response that was not JSON.' );
+			$message = 'Threatfeed API returned a response that was not JSON.';
+			self::breaker_fail( $bucket, $message );
+			return new WP_Error( 'tfwp_bad_json', $message );
 		}
 
 		self::breaker_reset( $bucket );
 		return $decoded;
 	}
 
+	/**
+	 * Build the error for a non-2xx answer and tell the breaker about it.
+	 *
+	 * The message says what to do, because "HTTP 403" on a status screen sends
+	 * people looking at the network when the fix is one line in wp-config.
+	 *
+	 * @param int    $code
+	 * @param array  $response
+	 * @param string $bucket
+	 * @param string $body
+	 * @param string $code_prefix
+	 * @return WP_Error
+	 */
+	private static function http_error( $code, $response, $bucket, $body = '', $code_prefix = 'tfwp_http_' ) {
+		$detail      = self::detail_from_body( $body );
+		$retry_after = self::retry_after( $response );
+
+		if ( 401 === $code ) {
+			$message = 'Threatfeed rejected the API key (HTTP 401). Check TFWP_API_KEY in wp-config.php.';
+		} elseif ( 403 === $code ) {
+			$message = 'Threatfeed refused this key (HTTP 403). The key is inactive, or the client is not allowed this feed. Check the client in the Threatfeed admin portal.';
+		} elseif ( 429 === $code ) {
+			$wait    = $retry_after > 0 ? $retry_after : self::DEFAULT_RETRY_AFTER;
+			$message = sprintf( 'Threatfeed is rate limiting this site (HTTP 429). Trying again in about %s.', self::human_wait( $wait ) );
+		} elseif ( $code >= 300 && $code < 400 ) {
+			$message = sprintf( 'Threatfeed answered with a redirect (HTTP %d), which is not followed because the request carries the API key. Set TFWP_API_URL to the final address.', $code );
+		} elseif ( $code >= 500 ) {
+			$message = sprintf( 'Threatfeed is having trouble (HTTP %d). Nothing here needs changing; it will be retried.', $code );
+		} else {
+			$message = sprintf( 'Threatfeed API returned HTTP %d.', $code );
+		}
+
+		if ( '' !== $detail && 401 !== $code ) {
+			$message .= ' Server said: ' . $detail;
+		}
+
+		if ( 429 === $code || ( 503 === $code && $retry_after > 0 ) ) {
+			// Told to wait: wait exactly that long, and do not count it as a fault.
+			self::breaker_pause( $bucket, $retry_after > 0 ? $retry_after : self::DEFAULT_RETRY_AFTER, $message );
+		} else {
+			self::breaker_fail( $bucket, $message );
+		}
+
+		return new WP_Error(
+			$code_prefix . $code,
+			$message,
+			array(
+				'status'      => $code,
+				'retry_after' => $retry_after,
+				'body'        => substr( $body, 0, 500 ),
+			)
+		);
+	}
+
+	/**
+	 * Seconds the server asked us to wait, or 0.
+	 *
+	 * Retry-After is either a number of seconds or an HTTP date.
+	 */
+	private static function retry_after( $response ) {
+		$raw = trim( (string) wp_remote_retrieve_header( $response, 'retry-after' ) );
+		if ( '' === $raw ) {
+			return 0;
+		}
+		if ( ctype_digit( $raw ) ) {
+			return min( DAY_IN_SECONDS, (int) $raw );
+		}
+		$when = strtotime( $raw );
+		if ( false === $when ) {
+			return 0;
+		}
+		return max( 0, min( DAY_IN_SECONDS, $when - time() ) );
+	}
+
+	/**
+	 * The server's own explanation, when it sent one as JSON.
+	 */
+	private static function detail_from_body( $body ) {
+		$decoded = json_decode( (string) $body, true );
+		if ( ! is_array( $decoded ) || ! isset( $decoded['detail'] ) ) {
+			return '';
+		}
+		$detail = $decoded['detail'];
+		if ( is_array( $detail ) ) {
+			$detail = isset( $detail['message'] ) ? $detail['message'] : ( isset( $detail['error'] ) ? $detail['error'] : wp_json_encode( $detail ) );
+		}
+		return substr( wp_strip_all_tags( (string) $detail ), 0, 200 );
+	}
+
+	private static function human_wait( $seconds ) {
+		$seconds = (int) $seconds;
+		if ( $seconds < 120 ) {
+			return $seconds . ' seconds';
+		}
+		return (int) ceil( $seconds / 60 ) . ' minutes';
+	}
+
 	private static function url( $path, array $query = array() ) {
 		$base = TFWP_Settings::api_url();
 		if ( '' === $base ) {
-			return new WP_Error( 'tfwp_not_configured', 'TFWP_API_URL is not set in wp-config.php.' );
+			$problem = TFWP_Settings::api_url_problem();
+			return new WP_Error(
+				'tfwp_not_configured',
+				'' !== $problem ? $problem : 'TFWP_API_URL is not set in wp-config.php.'
+			);
 		}
 		if ( '' === TFWP_Settings::api_key() ) {
 			return new WP_Error( 'tfwp_not_configured', 'TFWP_API_KEY is not set in wp-config.php.' );
@@ -260,14 +460,38 @@ class TFWP_API {
 	}
 
 	public static function breaker_state( $bucket ) {
-		$state = get_transient( self::breaker_key( $bucket ) );
-		return is_array( $state ) ? $state : array(
+		$state    = get_transient( self::breaker_key( $bucket ) );
+		$defaults = array(
 			'failures'   => 0,
 			'open_until' => 0,
+			'last_fail'  => 0,
+			'last_error' => '',
 		);
+		return is_array( $state ) ? array_merge( $defaults, $state ) : $defaults;
 	}
 
-	private static function breaker_fail( $bucket ) {
+	/**
+	 * The error to hand back while the breaker is open.
+	 *
+	 * Carries the failure that opened it. "Paused after repeated failures" alone
+	 * hid the cause for up to half an hour, which is exactly when someone is
+	 * looking at the screen trying to work out what is wrong.
+	 *
+	 * @param string $bucket
+	 * @param string $what   Start of the sentence, e.g. "Feed requests are paused".
+	 * @return WP_Error
+	 */
+	public static function breaker_error( $bucket, $what ) {
+		$state   = self::breaker_state( $bucket );
+		$wait    = max( 0, (int) $state['open_until'] - time() );
+		$message = sprintf( '%s for another %s.', $what, self::human_wait( max( 1, $wait ) ) );
+		if ( '' !== (string) $state['last_error'] ) {
+			$message .= ' Last error: ' . $state['last_error'];
+		}
+		return new WP_Error( 'tfwp_breaker_open', $message, array( 'retry_after' => $wait ) );
+	}
+
+	private static function breaker_fail( $bucket, $message = '' ) {
 		$state    = self::breaker_state( $bucket );
 		$failures = (int) $state['failures'] + 1;
 
@@ -284,6 +508,29 @@ class TFWP_API {
 				'failures'   => $failures,
 				'open_until' => $open_until,
 				'last_fail'  => time(),
+				'last_error' => substr( (string) $message, 0, 300 ),
+			),
+			self::BREAKER_MAX * 2
+		);
+	}
+
+	/**
+	 * Hold off for as long as the server asked, without counting a failure.
+	 *
+	 * A 429 is the server working as intended. Counting it toward the breaker
+	 * would turn a short throttle into a half-hour outage of our own making.
+	 */
+	private static function breaker_pause( $bucket, $seconds, $message = '' ) {
+		$state   = self::breaker_state( $bucket );
+		$seconds = max( 1, min( self::BREAKER_MAX, (int) $seconds ) );
+
+		set_transient(
+			self::breaker_key( $bucket ),
+			array(
+				'failures'   => (int) $state['failures'],
+				'open_until' => max( (int) $state['open_until'], time() + $seconds ),
+				'last_fail'  => time(),
+				'last_error' => substr( (string) $message, 0, 300 ),
 			),
 			self::BREAKER_MAX * 2
 		);

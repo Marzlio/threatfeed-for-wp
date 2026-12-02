@@ -93,7 +93,8 @@ they liked.
 
 | Constant | Required | Value | What it does |
 | --- | --- | --- | --- |
-| `TFWP_API_URL` | yes | string | Base URL of the Threatfeed API, no trailing slash. Nothing works without it. |
+| `TFWP_API_URL` | yes | string | Base URL of the Threatfeed API, no trailing slash. Must start with `https://`. Nothing works without it. |
+| `TFWP_ALLOW_HTTP_API` | no | truthy | Allows a plain `http://` API URL. Only for a private link, such as a Threatfeed container on the same Docker network: over http the API key and the blocklist travel unencrypted. |
 | `TFWP_API_KEY` | yes | string | Client API key. Never stored in the database. |
 | `TFWP_MODE` | no | `'monitor'` or `'enforce'` | Pins the mode and overrides the admin setting. Anything else is read as `monitor`. Lets you drop a site back to monitoring by editing one file, with no database access. |
 | `TFWP_DISABLE` | no | truthy | Kill switch. Halts enforcement, jail recording, reporting and syncing. |
@@ -102,7 +103,8 @@ they liked.
 | `TFWP_CLIENT_IP_HEADER` | no | header name | The forwarded header to read, consulted only when the peer is a trusted proxy. `-` and case are normalised, so `CF-Connecting-IP` and `HTTP_CF_CONNECTING_IP` both work. |
 | `TFWP_ALLOWLIST` | no | comma-separated string or array of addresses/CIDRs | Addresses that are never blocked, merged with the list in the admin screen and not editable from it. |
 | `TFWP_REPORT_ALERT_TO` | no | email, or comma-separated list | After a report flush, mail a digest of accepted / rejected / failed IPs. Off unless set. Uses `wp_mail()`; a jail trip alone does not send mail. |
-| `TFWP_EXPORT_NGINX_PATH` | no | absolute path | Where the nginx `deny` include is written. Overrides the setting, so a database write cannot choose the destination of a file the plugin creates. |
+| `TFWP_EXPORT_NGINX_PATH` | no | absolute path | Where the nginx `deny` include is written. This is the only way to set it: the path is no longer a setting, so a database write cannot choose where the plugin creates a file. Without it the file goes to the plugin's folder under uploads. |
+| `TFWP_DATA_DIR` | no | absolute path | Directory for the feed download while it is imported. By default the system temp directory is used, outside the web root. Set this if PHP cannot write there. |
 | `TFWP_CF_API_TOKEN` | no | string | Cloudflare API token with rules-list write permission. Required for the Cloudflare export target. |
 | `TFWP_CF_ACCOUNT_ID` | no | string | Cloudflare account id. Required for the Cloudflare export target. |
 | `TFWP_CF_LIST_ID` | no | string | Id of an existing Cloudflare IP list. Required for the Cloudflare export target. |
@@ -246,6 +248,45 @@ configuration, not here — restrict `RemoteIPTrustedProxy` (Apache) or
 `set_real_ip_from` (nginx) to your CDN's ranges. Until it is fixed, enforcement
 is unsafe on that host, because an attacker can pick who gets blocked.
 
+## IPv6 visitors are counted by /64
+
+An IPv6 customer is given at least a /64, and can use a different address in it
+for every request. Counting single IPv6 addresses would mean no jail ever
+reaches its threshold and no ban ever holds. So for IPv6 the plugin counts,
+bans and reports the /64: six failed logins from six addresses in one /64 are
+six failed logins from one visitor, and the ban covers the whole /64. Bans are
+shown with their prefix, for example `2a01:4f8:aa:bb::/64`, and unbanning any
+address in the network lifts it. IPv4 is unchanged.
+
+To group more widely or not at all:
+
+```php
+add_filter( 'tfwp_ipv6_prefix', function () { return 56; } );  // 128 turns grouping off
+```
+
+## Heartbeat
+
+Every fifteen minutes the plugin tells the Threatfeed server it is alive and how
+it is doing: version, mode, blocklist size, when it last synced, how many
+reports are queued, and whether anything is paused. Without it the server only
+hears from a site when there is a feed to pull or an attacker to report, so a
+site that has quietly stopped working looks like a site having a quiet day.
+
+What is sent is a small set of numbers and flags plus the site's hostname.
+Nothing about visitors, users or content. To see exactly what would go out:
+
+```sh
+wp tfwp heartbeat --show
+```
+
+`wp tfwp heartbeat` sends one now. The kill switch stops it along with
+everything else. A Threatfeed server that predates heartbeats is detected once
+and left alone for a day. To switch it off:
+
+```php
+add_filter( 'tfwp_heartbeat_enabled', '__return_false' );
+```
+
 ## Rollout: monitor then enforce
 
 Monitor mode is the default and reaches exactly the same decisions as enforce
@@ -321,16 +362,19 @@ or schedule this plugin's work explicitly, which is easier to reason about and
 lets you put the sync at a quiet time:
 
 ```cron
-17 4 * * *   cd /var/www/example.com && /usr/local/bin/wp tfwp sync --quiet
-*/5 * * * *  cd /var/www/example.com && /usr/local/bin/wp tfwp report-flush --quiet
-30 4 * * *   cd /var/www/example.com && /usr/local/bin/wp tfwp export --quiet
+17 4 * * *    cd /var/www/example.com && /usr/local/bin/wp tfwp sync --quiet
+*/5 * * * *   cd /var/www/example.com && /usr/local/bin/wp tfwp report-flush --quiet
+*/15 * * * *  cd /var/www/example.com && /usr/local/bin/wp tfwp heartbeat --quiet
+30 4 * * *    cd /var/www/example.com && /usr/local/bin/wp tfwp export --quiet
 ```
 
 Notes that matter:
 
 - **Run it as the web server user** (`www-data`, `nginx`, the site's own user),
-  not as root. The sync writes into `wp-content/uploads/threatfeed-wp/`, and
-  files owned by root there will break the next run made by PHP.
+  not as root. The sync and the export write files, and files owned by root will
+  break the next run made by PHP.
+- Only one sync, one report flush and one export run at a time. A second one
+  started while the first is running says so and exits; that is not an error.
 - `wp tfwp sync` without `--force` sends the stored ETag, so an unchanged feed
   costs a 304 and nothing else. Hourly is cheap. Use `--force` only to rebuild.
 - WP-CLI commands are never treated as visitor traffic, so a banned address in
@@ -360,6 +404,11 @@ reason — it assumes nothing about the plugin directory existing, the files bei
 complete or the database being reachable, and swallows any error rather than
 risk a fatal on a site that cannot then be fixed from wp-admin.
 
+Deactivating the plugin on the Plugins screen switches the loader off too, so
+deactivation remains a real way to rule the plugin out. (That check applies to
+the copy in `wp-content/plugins/threatfeed-wp`. A copy kept elsewhere is never
+"activated", so there the loader always runs it.)
+
 If the plugin does not live at `wp-content/plugins/threatfeed-wp`, tell the
 loader where it is:
 
@@ -385,8 +434,13 @@ wp tfwp enable     # removes it
 ```
 
 Either one halts everything: no request is blocked, no jail records a hit, no
-report is queued or sent, and no sync runs. That last part is deliberate — a site
-with the kill switch on should not still be pulling 6MB an hour.
+report is queued or sent, no sync runs, no heartbeat is sent and nothing is
+exported to the edge. That is deliberate: a site with the kill switch on should
+not still be pulling 6MB an hour.
+
+Two things it cannot do. It cannot take back a list already pushed to nginx or
+Cloudflare, which keep denying it until you remove it there. And because the
+heartbeat stops, the Threatfeed server shows the site as silent.
 
 The exact path is shown by `wp tfwp status` and on the status screen, because
 `WP_CONTENT_DIR` is not always where you would guess.
@@ -408,8 +462,11 @@ IPv4 by default) are dropped rather than emitted.
 
 1. Enable the `nginx` target in **Threatfeed → Settings**.
 2. Choose a path **outside the document root**. The default is under
-   `wp-content/uploads/`, which is web-served; the plugin drops an Apache-style
-   deny file beside it, which does nothing on nginx. Set the path properly:
+   `wp-content/uploads/threatfeed-wp/`, which is web-served; the plugin drops an
+   Apache-style deny file there, which does nothing on nginx. Set the path in
+   `wp-config.php`. This is the only place it can be set: it is not a setting on
+   the admin screen, so that nobody who can write the database can choose where
+   the plugin creates files.
 
    ```php
    define( 'TFWP_EXPORT_NGINX_PATH', '/etc/nginx/conf.d/tfwp-deny.conf' );
@@ -488,8 +545,9 @@ wp tfwp export --dry-run
 ## WP-CLI
 
 ```
-wp tfwp sync [--force]                              Download the feed and rebuild the blocklist
+wp tfwp sync [--force] [--accept-smaller]           Download the feed and rebuild the blocklist
 wp tfwp status [--format=]                          Everything: mode, kill switch, sync, jails, queue, export
+wp tfwp heartbeat [--show]                          Check in with the server now, or print what would be sent
 wp tfwp lookup <ip> [--format=]                     Ask the API about an address; says cache or api
 wp tfwp check <ip> [--format=]                      Would this visitor be blocked, and why (no side effects)
 wp tfwp bans [--limit=] [--format=]                 Recent bans, newest first, lapsed ones included
@@ -510,10 +568,13 @@ Reporting table can send, block or unblock a queued address without WP-CLI.
 
 **Threatfeed → Status** shows the mode, the kill switch, sync state, blocklist
 size, per-jail activity for the last 24 hours, recent bans with an unban button,
-the report queue, export state and the decision log. It also has three buttons
-worth knowing about: *Sync now*, *Export (dry run)* — counts and a preview,
-writing nothing — and an address tester that answers "would this visitor be
-blocked, and why".
+the report queue, export state, whether the server is hearing the site's
+heartbeat, and the decision log. It also has buttons worth knowing about:
+*Sync now*, which starts the sync in the background and returns at once (reload
+to see the result); *Accept smaller feed*, which appears when a sync was refused
+for being less than half the stored size; *Export (dry run)*, counts and a
+preview, writing nothing; and an address tester that answers "would this visitor
+be blocked, and why".
 
 **Threatfeed → Settings** has the monitor/enforce toggle, the confidence floor,
 the sync interval, lookup and reporting switches with their cache TTLs, the
@@ -522,7 +583,8 @@ export configuration.
 
 Both screens are `manage_options` only, every write checks the capability and a
 nonce, and logged-in administrators are never blocked or jailed regardless of
-what any list says.
+what any list says. The decision log records the path of a request, never its
+query string.
 
 ## What it stores
 
@@ -535,15 +597,27 @@ Tables (all prefixed with your `$table_prefix`):
 | `tfwp_events` | One row per detected hit, pruned after 7 days |
 | `tfwp_bans` | One row per banned address, with expiry. Empty in monitor mode |
 | `tfwp_report_queue` | Deduplicated pending reports |
+| `tfwp_log` | The decision log. One row per decision, the same decision about the same address at most once a minute, pruned daily to 5,000 rows |
+
+For IPv6 the events and bans tables hold the /64, not the single address.
 
 Options: `tfwp_settings`, `tfwp_sync_state`, `tfwp_report_state`,
-`tfwp_decision_log` (a bounded 200-entry ring), `tfwp_db_version`,
-`tfwp_cleanup_at`. Lookup verdicts, circuit-breaker state and jail bookkeeping
-are transients.
+`tfwp_heartbeat_state`, `tfwp_report_pending_batch` (a batch sent but not yet
+acknowledged), `tfwp_db_version`, `tfwp_cleanup_at`, and `tfwp_lock_*` rows while
+a sync, report flush or export is running. `tfwp_decision_log` is the old log,
+kept only until the table exists. Lookup verdicts, circuit-breaker state and jail
+bookkeeping are transients.
+
+The feed is downloaded to a private folder in the system temp directory while it
+is imported (`TFWP_DATA_DIR` to choose another), and deleted afterwards. Only the
+nginx export, if you use it without `TFWP_EXPORT_NGINX_PATH`, is written under
+`wp-content/uploads/threatfeed-wp/`.
 
 Deactivating the plugin stops the scheduled work and keeps every row, because
-deactivation is how people test whether a plugin is the cause of something.
-Uninstalling drops the tables, the options and the downloaded feeds.
+deactivation is how people test whether a plugin is the cause of something. It
+also stops the must-use loader enforcing. Uninstalling drops the tables, the
+options, the locks, the plugin's transients and the downloaded files. It does not
+flush the rest of the site's object cache.
 
 ## Troubleshooting
 
@@ -599,17 +673,48 @@ Run `wp tfwp status` and read `sync_last_status`:
 - `ok` with a low row count — the confidence floor may be too high for your
   feed. Lower it in the settings and force a sync.
 
+Every download is checked against the entry count the server sends at the end of
+the feed, so a download that was cut off is rejected and the previous list is
+kept. `sync_download_verified` in `wp tfwp status` says whether the last import
+was checked that way (an older Threatfeed server sends no count).
+
 The import also refuses to swap in a list less than half the size of the one it
-already has, on the grounds that a truncated download looks exactly like a
-successful import of a much shorter feed. That message names both numbers; if the
-shrink is genuine, `wp tfwp sync --force` again after the feed settles.
+already has. That message names both numbers and says whether the download was
+complete. If the shrink is genuine, press **Accept smaller feed** on the Status
+page or run `wp tfwp sync --accept-smaller`. Changing the confidence floor in the
+settings is recognised as a deliberate change and is not refused.
 
 ### Syncs stopped happening and lookups return "unknown"
 
 Repeated API failures open a circuit breaker per operation (feed, lookup,
 report), so an outage costs one timeout every few minutes instead of one per
-request. `wp tfwp status` shows which are paused, and it clears itself. Every
-API failure fails *open*: an unreachable Threatfeed never blocks a visitor.
+request. The Status page and `wp tfwp status` show which are paused, for how
+long, and the error that caused it. It clears itself, and **Sync now** or
+`wp tfwp sync` tries straight away regardless. Every API failure fails *open*:
+an unreachable Threatfeed never blocks a visitor.
+
+What the common errors mean:
+
+- *"rejected the API key (HTTP 401)"*: `TFWP_API_KEY` is wrong.
+- *"refused this key (HTTP 403)"*: the key is inactive, or the client is not
+  allowed the `bad_ip_list` feed. Fix it in the Threatfeed admin portal.
+- *"rate limiting this site (HTTP 429)"*: the plugin waits as long as the server
+  asked and tries again. Several sites sharing one key, or one site behind
+  several outgoing addresses, can also hit the server's session limit; give each
+  site its own key.
+- *"answered with a redirect"*: `TFWP_API_URL` is not the final address.
+- *"must start with https://"*: plain http is refused; see
+  `TFWP_ALLOW_HTTP_API`.
+
+If the blocklist has not synced for a day, every admin page says so, with the
+number of failed attempts and the last error.
+
+### The sync says the download was cut off, or the counts do not match
+
+The server sends the number of entries at the end of the feed, and the plugin
+refuses a download that stops before it or disagrees with it. The previous list
+stays in place. It is nearly always a proxy or a timeout between the site and
+the API; the next sync tries again.
 
 ### Live lookups never seem to happen
 
@@ -634,6 +739,26 @@ you whether the deny lines are actually in the running configuration.
 ### Reports are queued but never sent
 
 Check that reporting is enabled and the credentials are set
-(`wp tfwp status`), then `wp tfwp report-flush` and read the error. A row that
-fails five times, or sits in the queue for a week, is dropped: a revoked key
-would otherwise make the queue grow for as long as the site is attacked.
+(`wp tfwp status`), then `wp tfwp report-flush` and read the error.
+
+Reports are kept through an outage, a throttle or a rejected key, and sent once
+the cause is fixed. A report is removed only when the server acknowledges it, or
+when the server refuses it as invalid five times, or when it has waited a week.
+A batch that was sent without an answer coming back is sent again unchanged,
+with the same batch id, so the server counts it once.
+
+### An attacker I banned is not blocked on my other sites
+
+A report is a claim, not a block. It waits for a second site to report the same
+address or for staff to approve it in the Threatfeed admin portal. Once approved
+it is on the list this plugin pulls, and each site blocks it after its next
+sync. An address that only another kind of sensor reported (a honeypot, for
+example) may be below the confidence floor in the settings; lower the floor to
+include those.
+
+### The server does not show this site as healthy
+
+The plugin checks in every fifteen minutes through WP-Cron. On a site with few
+visitors that may not run; add `wp tfwp heartbeat` to a real cron entry. The
+kill switch stops the heartbeat, and so does a server that predates it
+(`wp tfwp heartbeat` says which).

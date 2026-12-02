@@ -2,7 +2,7 @@
 /**
  * Plugin Name: Threatfeed WP Loader
  * Description: Runs the Threatfeed firewall before regular plugins load. Copy this file into wp-content/mu-plugins/ (optional).
- * Version:     0.1.8
+ * Version:     0.1.9
  *
  * Optional. Without it the firewall runs on plugins_loaded, which is early
  * enough for almost everything. With it a blocked request is turned away before
@@ -71,6 +71,37 @@ unset( $tfwp_locate_plugin );
 
 if ( '' === $tfwp_dir ) {
 	return;
+}
+
+/*
+ * Deactivated means off.
+ *
+ * Deactivating the plugin is how people test whether it is the cause of a
+ * problem, and how they get back in after a bad block. This loader is a separate
+ * file that the Plugins screen cannot switch off, so without this check it kept
+ * enforcing the stored blocklist and bans after deactivation -- with the sync
+ * stopped, so the list it enforced only got older.
+ *
+ * Only applies to the copy in the normal plugins directory. A copy kept
+ * elsewhere (TFWP_PLUGIN_DIR, or inside mu-plugins) is never "activated" in the
+ * first place, so this loader is the only thing that runs it.
+ */
+if ( defined( 'WP_PLUGIN_DIR' ) && WP_PLUGIN_DIR . '/threatfeed-wp/' === $tfwp_dir && function_exists( 'get_option' ) ) {
+	$tfwp_basename = 'threatfeed-wp/threatfeed-wp.php';
+	$tfwp_active   = in_array( $tfwp_basename, (array) get_option( 'active_plugins', array() ), true );
+
+	if ( ! $tfwp_active && function_exists( 'is_multisite' ) && is_multisite() && function_exists( 'get_site_option' ) ) {
+		$tfwp_network = (array) get_site_option( 'active_sitewide_plugins', array() );
+		$tfwp_active  = isset( $tfwp_network[ $tfwp_basename ] );
+		unset( $tfwp_network );
+	}
+
+	if ( ! $tfwp_active ) {
+		unset( $tfwp_dir, $tfwp_basename, $tfwp_active );
+		return;
+	}
+
+	unset( $tfwp_basename, $tfwp_active );
 }
 
 try {

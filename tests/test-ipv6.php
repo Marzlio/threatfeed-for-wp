@@ -62,6 +62,21 @@ check( '  and nothing gets a prefix label', '2a01:4f8:aa:bb::' === TFWP_IP::labe
 $tfwp_prefix = 4;
 check( 'an absurd prefix falls back to 64', '2a01:4f8:aa:bb::' === TFWP_IP::actor( '2a01:4f8:aa:bb::1' ) );
 
+echo "== report_prefix: what the server is told ==\n";
+require_once __DIR__ . '/../includes/class-tfwp-reporter.php';
+$tfwp_prefix = 64;
+check( 'IPv4 carries no prefix', null === TFWP_Reporter::report_prefix( '185.220.101.7' ) );
+check( 'a /64 network is reported as 64', 64 === TFWP_Reporter::report_prefix( '2a01:4f8:aa:bb::' ) );
+check( 'a single address under /64 grouping carries no prefix', null === TFWP_Reporter::report_prefix( '2a01:4f8:aa:bb::1' ) );
+$tfwp_prefix = 128;
+check( 'grouping off: no prefix, the server takes the /64', null === TFWP_Reporter::report_prefix( '2a01:4f8:aa:bb::1' ) );
+$tfwp_prefix = 96;
+check( 'narrower than /64: no prefix, never the unsupported 96', null === TFWP_Reporter::report_prefix( '2a01:4f8:aa:bb:1:2::' ) );
+$tfwp_prefix = 56;
+check( 'wider than /64 is not reported: it does not name a /64', false === TFWP_Reporter::report_prefix( '2a01:4f8:aa:b00::' ) );
+check( 'IPv4 is still reported with a wide IPv6 prefix', null === TFWP_Reporter::report_prefix( '185.220.101.7' ) );
+$tfwp_prefix = 64;
+
 echo "\n";
 if ( $fail ) {
 	echo "FAILED: $fail assertion(s)\n";

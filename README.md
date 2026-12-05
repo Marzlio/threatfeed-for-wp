@@ -264,6 +264,11 @@ To group more widely or not at all:
 add_filter( 'tfwp_ipv6_prefix', function () { return 56; } );  // 128 turns grouping off
 ```
 
+The Threatfeed server records IPv6 offenders as /64 networks. With the default, or with
+128, reports are sent as before. With a prefix wider than 64, such as the 56 above, IPv6
+bans still work on your site but are not reported, because a /56 does not say which /64
+the offender was in. IPv4 reports are unaffected.
+
 ## Heartbeat
 
 Every fifteen minutes the plugin tells the Threatfeed server it is alive and how

@@ -353,6 +353,12 @@ class TFWP_Reporter {
 				continue;
 			}
 
+			$prefix_len = self::report_prefix( $ip );
+			if ( false === $prefix_len ) {
+				$unsendable[] = (int) $row['id'];
+				continue;
+			}
+
 			$evidence = json_decode( (string) $row['evidence'], true );
 			if ( ! is_array( $evidence ) || empty( $evidence ) ) {
 				// The API types evidence as an object, and an empty PHP array encodes
@@ -372,8 +378,8 @@ class TFWP_Reporter {
 			// IPv6 is reported as the /64 it was counted and banned as. The
 			// prefix travels beside the address rather than inside it, so a
 			// server that predates it still accepts the report.
-			if ( TFWP_IP::is_native_v6( $ip ) && TFWP_IP::v6_prefix() < 128 && TFWP_IP::actor( $ip ) === $ip ) {
-				$item['prefix_len'] = TFWP_IP::v6_prefix();
+			if ( null !== $prefix_len ) {
+				$item['prefix_len'] = $prefix_len;
 			}
 
 			$ids[]   = (int) $row['id'];
@@ -917,6 +923,30 @@ class TFWP_Reporter {
 				self::MAX_ATTEMPTS
 			)
 		);
+	}
+
+	/**
+	 * What to tell the server about an address's prefix.
+	 *
+	 * The server records IPv6 as /64 networks and accepts a prefix_len of 64 or
+	 * 128 only. With the tfwp_ipv6_prefix filter set to anything else, the
+	 * configured length was sent as it stood and every IPv6 report was refused.
+	 *
+	 * @param string $ip The address or network start a report row holds.
+	 * @return int|null|false 64 to send as prefix_len, null to send no prefix
+	 *                        (the server takes the /64 itself), false when the row
+	 *                        cannot be reported: a network wider than /64 does not
+	 *                        say which /64 the offender was in.
+	 */
+	public static function report_prefix( $ip ) {
+		if ( ! TFWP_IP::is_native_v6( $ip ) ) {
+			return null;
+		}
+		$prefix = TFWP_IP::v6_prefix();
+		if ( 64 === $prefix ) {
+			return TFWP_IP::actor( $ip ) === $ip ? 64 : null;
+		}
+		return $prefix < 64 ? false : null;
 	}
 
 	private static function normalise_category( $category ) {

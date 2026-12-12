@@ -1,3 +1,5 @@
+<p align="center"><img src="assets/brand/banner-1544x500.jpg" alt="Threatfeed" width="772"></p>
+
 # Threatfeed WP
 
 A WordPress firewall that enforces a shared Threatfeed blocklist and acts as a

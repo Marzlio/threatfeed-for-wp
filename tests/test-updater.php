@@ -22,6 +22,9 @@ $http_body  = array(
 function plugin_basename( $file ) {
 	return 'threatfeed-wp/threatfeed-wp.php';
 }
+function plugins_url( $path, $file ) {
+	return "https://site.test/wp-content/plugins/threatfeed-wp/" . $path;
+}
 function add_filter() {}
 function get_site_transient( $key ) {
 	global $transients;
@@ -94,6 +97,11 @@ echo "== stale cache must not hide a newer GitHub release on a real check ==\n";
 $after = TFWP_Updater::inject( $transient );
 check( 'GitHub was contacted despite a warm cache', $http_calls >= 1 );
 check( 'newer release is offered in response', isset( $after->response['threatfeed-wp/threatfeed-wp.php'] ) );
+check(
+	"the offered update carries the plugin icon",
+	isset( $after->response["threatfeed-wp/threatfeed-wp.php"]->icons["svg"] )
+	&& false !== strpos( $after->response["threatfeed-wp/threatfeed-wp.php"]->icons["svg"], "assets/brand/mark.svg" )
+);
 check(
 	'offered version is 0.1.6',
 	isset( $after->response['threatfeed-wp/threatfeed-wp.php']->new_version )

@@ -63,7 +63,7 @@ class TFWP_Admin {
 			self::CAP,
 			self::MENU_SLUG,
 			array( __CLASS__, 'render_status' ),
-			'dashicons-shield',
+			self::menu_icon(),
 			76
 		);
 
@@ -1029,6 +1029,7 @@ class TFWP_Admin {
 			'activity'        => 'Activity',
 			'diagnostics'     => 'Diagnostics',
 			'docs'            => 'Documentation',
+			'about'           => 'About',
 		);
 	}
 
@@ -1096,8 +1097,8 @@ class TFWP_Admin {
 		}
 
 		echo '<div class="tfwp-header">';
-		echo '<div class="tfwp-logo"><span class="dashicons dashicons-shield" aria-hidden="true"></span></div>';
-		echo '<div class="tfwp-title"><h1>Threatfeed</h1><p>' . esc_html( 'Firewall and attack sensor for ' . TFWP_API::source_host() ) . '</p></div>';
+		echo '<div class="tfwp-logo"><img src="' . esc_url( self::brand_url( 'mark.svg' ) ) . '" alt="" width="44" height="44" /></div>';
+		echo '<div class="tfwp-title"><h1><img class="tfwp-wordmark" src="' . esc_url( self::brand_url( 'wordmark.svg' ) ) . '" alt="Threatfeed" height="22" /></h1><p>' . esc_html( 'Firewall and attack sensor for ' . TFWP_API::source_host() ) . '</p></div>';
 		echo '<div class="tfwp-header-side">' . $guide . '<span>' . esc_html( 'Version ' . TFWP_VERSION ) . '</span>' . $pill . '</div>'; // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped -- built by pill().
 		echo '</div>';
 
@@ -1187,7 +1188,7 @@ class TFWP_Admin {
 		self::header( $tab );
 		self::render_result();
 
-		if ( 'overview' !== $tab && 'docs' !== $tab ) {
+		if ( 'overview' !== $tab && 'docs' !== $tab && 'about' !== $tab ) {
 			self::attention_line();
 		}
 
@@ -1209,6 +1210,9 @@ class TFWP_Admin {
 				break;
 			case 'docs':
 				self::tab_docs();
+				break;
+			case 'about':
+				self::tab_about();
 				break;
 			default:
 				self::tab_overview();
@@ -2103,6 +2107,108 @@ class TFWP_Admin {
 		echo '</article>';
 
 		echo '</div>';
+	}
+
+	/* ------------------------------------------------------------------ about */
+
+	/**
+	 * Address of a file in assets/brand.
+	 *
+	 * @param string $file File name.
+	 * @return string
+	 */
+	private static function brand_url( $file ) {
+		return plugins_url( 'assets/brand/' . $file, TFWP_FILE );
+	}
+
+	/**
+	 * The admin menu icon: the outline of the mark, as WordPress wants it, so
+	 * it takes the colours of whichever admin colour scheme is in use.
+	 *
+	 * @return string
+	 */
+	private static function menu_icon() {
+		$file = TFWP_DIR . 'assets/brand/menu-icon.svg';
+		$svg  = is_readable( $file ) ? file_get_contents( $file ) : false; // phpcs:ignore WordPress.WP.AlternativeFunctions.file_get_contents_file_get_contents -- a local file that ships with the plugin.
+		if ( false === $svg || '' === $svg ) {
+			return 'dashicons-shield';
+		}
+		return 'data:image/svg+xml;base64,' . base64_encode( $svg ); // phpcs:ignore WordPress.PHP.DiscouragedPHPFunctions.obfuscation_base64_encode -- the form add_menu_page() takes an icon in.
+	}
+
+	/**
+	 * A link that leaves the site.
+	 *
+	 * @param string $url  Address.
+	 * @param string $text Link text.
+	 * @return string Escaped HTML.
+	 */
+	private static function outside_link( $url, $text ) {
+		return '<a href="' . esc_url( $url ) . '" target="_blank" rel="noopener noreferrer">' . esc_html( $text ) . '</a>';
+	}
+
+	/**
+	 * What this plugin is, who makes it and where to go next.
+	 */
+	private static function tab_about() {
+		$repo = 'https://github.com/' . TFWP_Updater::REPO;
+
+		echo '<section class="tfwp-card tfwp-about-hero"><div class="tfwp-card-body">';
+		echo '<img class="tfwp-about-mark" src="' . esc_url( self::brand_url( 'mark.svg' ) ) . '" alt="" width="72" height="72" />';
+		echo '<div>';
+		echo '<img class="tfwp-about-wordmark" src="' . esc_url( self::brand_url( 'wordmark.svg' ) ) . '" alt="Threatfeed" height="30" />';
+		echo '<p class="tfwp-about-lead">A firewall and attack sensor for WordPress. It turns away addresses on your Threatfeed blocklist and reports the attackers it catches, so a detection on one site protects the rest.</p>';
+		echo '<p class="tfwp-about-by">' . esc_html( 'Version ' . TFWP_VERSION ) . ' &middot; by ' . self::outside_link( 'https://securitytools.co.za', 'Security Tools' ) . ', a ' . self::outside_link( 'https://syneater.com', 'Syn Eater Consulting' ) . ' product</p>'; // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped -- outside_link() escapes.
+		echo '</div></div></section>';
+
+		echo '<div class="tfwp-grid">';
+
+		self::card_open( 'What it does' );
+		echo '<ul class="tfwp-about-list">';
+		$parts = array(
+			'Firewall'             => 'Checks every request against your synced blocklist, with a live lookup for logins, XML-RPC calls and REST writes.',
+			'Jails'                => 'Six detectors watch for failed logins, XML-RPC abuse, probe scanning, username enumeration, REST authentication abuse and request floods, ban the address here and report it to your Threatfeed server.',
+			'Login security'       => 'Two-factor codes, an optional login challenge, and login messages that do not confirm which usernames exist.',
+			'Country rule'         => 'Turns chosen countries away, or lets only chosen countries in, on the login paths or the whole site.',
+			'Vulnerability checks' => 'A daily check of the installed WordPress, plugin and theme versions against published vulnerabilities.',
+			'Edge export'          => 'Optionally writes the blocklist out for nginx or Cloudflare, so addresses are refused before they reach WordPress.',
+		);
+		foreach ( $parts as $name => $text ) {
+			echo '<li><strong>' . esc_html( $name ) . '.</strong> ' . esc_html( $text ) . '</li>';
+		}
+		echo '</ul>';
+		self::card_close();
+
+		echo '<div>';
+
+		self::card_open( 'This installation' );
+		echo '<ul class="tfwp-list">';
+		self::list_row( 'Plugin version', esc_html( TFWP_VERSION ) );
+		self::list_row( 'WordPress', esc_html( get_bloginfo( 'version' ) ) );
+		self::list_row( 'PHP', esc_html( PHP_VERSION ) );
+		self::list_row( 'Mode', esc_html( TFWP_Settings::is_enforcing() ? 'Enforcing' : 'Monitor mode' ) );
+		self::list_row( 'Updates', '<a href="' . esc_url( self::tab_url( 'diagnostics' ) ) . '">Check for an update</a>' );
+		echo '</ul>';
+		self::card_close();
+
+		self::card_open( 'Help and links' );
+		echo '<ul class="tfwp-list">';
+		self::list_row( 'Guides', '<a href="' . esc_url( self::docs_url() ) . '">Documentation</a>' );
+		self::list_row( 'Your data', '<a href="' . esc_url( self::docs_url( 'data-and-privacy' ) ) . '">Data and privacy</a>' );
+		self::list_row( 'What changed', self::outside_link( $repo . '/releases', 'Release notes' ) );
+		self::list_row( 'Report a problem', self::outside_link( $repo . '/issues', 'Issues on GitHub' ) );
+		self::list_row( 'Source code', self::outside_link( $repo, 'GitHub' ) );
+		echo '</ul>';
+		self::card_close();
+
+		echo '</div>';
+		echo '</div>';
+
+		self::card_open( 'Licence and credits' );
+		echo '<p>Threatfeed WP is free software, released under the ' . self::outside_link( 'https://www.gnu.org/licenses/gpl-2.0.html', 'GNU General Public License, version 2 or later' ) . '. It comes with no warranty.</p>'; // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped -- outside_link() escapes.
+		echo '<p>It includes the QR Code Generator for JavaScript by Kazuhiko Arase (MIT licence), used to show the two-factor setup code. The name is set in Montserrat (SIL Open Font License).</p>';
+		echo '<p>The Threatfeed name, the Threatfeed shield and the Syn Eater name belong to Syn Eater Consulting and are not covered by the licence above.</p>';
+		self::card_close( sprintf( "\xC2\xA9 %s Security Tools \xC2\xB7 securitytools.co.za", gmdate( 'Y' ) ) );
 	}
 
 	/* ------------------------------------------------------------ diagnostics */

@@ -192,6 +192,8 @@ class TFWP_Updater {
 			'package'      => $release['zip'],
 			'requires'     => '5.8',
 			'requires_php' => '7.4',
+			'icons'        => self::icons(),
+			'banners'      => self::banners(),
 		);
 	}
 
@@ -282,11 +284,13 @@ class TFWP_Updater {
 			'name'          => 'Threatfeed WP',
 			'slug'          => self::SLUG,
 			'version'       => $version,
-			'author'        => '<a href="https://github.com/' . self::REPO . '">Threatfeed</a>',
+			'author'        => '<a href="https://github.com/' . self::REPO . '">Security Tools</a>',
 			'homepage'      => 'https://github.com/' . self::REPO,
 			'download_link' => $zip,
 			'requires'      => '5.8',
 			'requires_php'  => '7.4',
+			'icons'         => self::icons(),
+			'banners'       => self::banners(),
 			'sections'      => array(
 				'description'  => self::description_html(),
 				'installation' => self::installation_html(),
@@ -616,6 +620,34 @@ class TFWP_Updater {
 			'package'      => $release['zip'],
 			'requires'     => '5.8',
 			'requires_php' => '7.4',
+			'icons'        => self::icons(),
+			'banners'      => self::banners(),
+		);
+	}
+
+	/**
+	 * The plugin's icon, for the Updates screen and the plugin lists. The
+	 * files ship with the plugin, so nothing is loaded from another site.
+	 *
+	 * @return array<string,string>
+	 */
+	private static function icons() {
+		return array(
+			'svg' => plugins_url( 'assets/brand/mark.svg', TFWP_FILE ),
+			'2x'  => plugins_url( 'assets/brand/icon-256.png', TFWP_FILE ),
+			'1x'  => plugins_url( 'assets/brand/icon-128.png', TFWP_FILE ),
+		);
+	}
+
+	/**
+	 * The picture across the top of the "View details" popup.
+	 *
+	 * @return array<string,string>
+	 */
+	private static function banners() {
+		return array(
+			'low'  => plugins_url( 'assets/brand/banner-772x250.jpg', TFWP_FILE ),
+			'high' => plugins_url( 'assets/brand/banner-1544x500.jpg', TFWP_FILE ),
 		);
 	}
 
@@ -636,6 +668,8 @@ class TFWP_Updater {
 			'package'      => '',
 			'requires'     => '5.8',
 			'requires_php' => '7.4',
+			'icons'        => self::icons(),
+			'banners'      => self::banners(),
 		);
 	}
 }

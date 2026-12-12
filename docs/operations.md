@@ -150,7 +150,9 @@ GitHub repository, through WordPress's normal update machinery.
 - **View details.** The popup on the Plugins screen shows the release notes for
   the version on offer, taken from `CHANGELOG.md`.
 - **Checking by hand.** Threatfeed → Status → Diagnostics → *Check for an
-  update* skips the 12-hour cache. It does not install anything.
+  update* skips the 12-hour cache. It does not install anything. If GitHub
+  cannot be reached, the panel says so and keeps showing the last release it
+  knew about.
 - **Opting out.** `define( 'TFWP_DISABLE_UPDATES', true );` in `wp-config.php`
   stops the plugin contacting GitHub at all.
 

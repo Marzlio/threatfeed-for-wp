@@ -5,6 +5,22 @@ those notes are what a site shows under "View details" before it updates. Keep
 the entries short and written for a site owner: what changes for them, and what
 stays off until they switch it on.
 
+## 0.2.5
+
+### Added
+
+- **An About tab.** Threatfeed → Status → About says what the plugin does, who makes it, which version is running, where the guides and release notes are, and the licence.
+- **The Threatfeed shield and wordmark** replace the generic shield icon in the header and in the admin menu. The images ship with the plugin; nothing is loaded from another site.
+- **The plugin has its own icon and banner in WordPress.** The shield appears next to Threatfeed on Dashboard → Updates, and "View details" opens with a Threatfeed banner.
+
+### Changed
+
+- The plugin's author is now shown as Security Tools on the Plugins screen.
+
+### After updating
+
+Nothing to do.
+
 ## 0.2.4
 
 ### Fixed

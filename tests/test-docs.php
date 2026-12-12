@@ -106,5 +106,12 @@ foreach ( array( 'overview', 'firewall', 'login', 'vulnerabilities', 'activity',
 	check( "tab $tab has a guide", array_key_exists( TFWP_Docs::page_for_tab( $tab ), TFWP_Docs::pages() ) );
 }
 
+// The mark, the wordmark and the menu outline ship with the plugin.
+foreach ( array( 'mark.svg', 'wordmark.svg', 'menu-icon.svg', 'icon-128.png', 'icon-256.png', 'banner-772x250.jpg', 'banner-1544x500.jpg' ) as $brand_file ) {
+	$brand_path = dirname( __DIR__ ) . '/assets/brand/' . $brand_file;
+	check( "brand file $brand_file ships", is_readable( $brand_path ) && filesize( $brand_path ) > 500 );
+}
+check( 'the About tab has no guide of its own', '' === TFWP_Docs::page_for_tab( 'about' ) );
+
 echo $fail ? "\n$fail FAILED\n" : "\nall passed\n";
 exit( $fail ? 1 : 0 );

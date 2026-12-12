@@ -21,6 +21,11 @@
   run)* gives counts and a preview, writing nothing.
 - **Documentation.** These guides, read from the plugin's own folder. They
   match the installed version and nothing is fetched from outside the site.
+- **About.** What the plugin does, who makes it, the versions of the plugin,
+  WordPress and PHP on this site, and links to the guides, the release notes,
+  the issue tracker and the licence. The links to GitHub, securitytools.co.za
+  and syneater.com open in a new tab; nothing is loaded from them until you
+  click.
 
 The header of every tab and of the Settings screen has a *Guide* link to the
 page that explains it, and the plugin's row on the Plugins screen has

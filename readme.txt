@@ -3,7 +3,7 @@ Tags: security, firewall, blocklist, two-factor, login security
 Requires at least: 5.8
 Tested up to: 7.1
 Requires PHP: 7.4
-Stable tag: 0.2.3
+Stable tag: 0.2.4
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -94,6 +94,10 @@ Only if you configure the Cloudflare edge export. The blocklist addresses are se
 
 == Changelog ==
 
+= 0.2.4 =
+* Fixed: the "Check for an update" button left the update panel reading "Not checked yet".
+* Fixed: a failed check against GitHub no longer hides an update already on offer.
+
 = 0.2.3 =
 * New: an allow list for the country rule, kept separately from the block list. With it in use, only the listed countries are let in.
 * New: optionally turn away visitors whose country is not known.
@@ -118,6 +122,10 @@ Only if you configure the Cloudflare edge export. The blocklist addresses are se
 The full notes for every version are in CHANGELOG.md and under Threatfeed → Status → Documentation → Changelog.
 
 == Upgrade Notice ==
+
+= 0.2.4 =
+
+Fixes the update check on the Diagnostics tab. Nothing to do after updating.
 
 = 0.2.3 =
 

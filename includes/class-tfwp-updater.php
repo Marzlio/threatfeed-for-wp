@@ -67,9 +67,17 @@ class TFWP_Updater {
 	 * @return array{installed:string,latest:string,newer:bool,error:string,disabled:bool}
 	 */
 	public static function status() {
-		$cached = get_site_transient( self::CACHE_KEY );
+		$cached = self::cached();
 		$error  = get_site_transient( self::ERROR_KEY );
-		$latest = ( is_array( $cached ) && isset( $cached['version'] ) ) ? (string) $cached['version'] : '';
+		$latest = ( null !== $cached ) ? (string) $cached['version'] : '';
+
+		// The plugin's own copy of the release expires on its own clock, so it
+		// can be missing while WordPress still holds the answer from its last
+		// update check. That is the same answer, so say it rather than "not
+		// checked yet" beside an update the Plugins screen is offering.
+		if ( '' === $latest ) {
+			$latest = self::recorded_version();
+		}
 
 		return array(
 			'installed' => TFWP_VERSION,
@@ -81,16 +89,71 @@ class TFWP_Updater {
 	}
 
 	/**
-	 * Drop the GitHub cache and run WordPress's plugin update check.
+	 * The release kept from the last GitHub answer, or null.
+	 *
+	 * @return array{version:string,zip:string,url:string,body:string,published?:string}|null
+	 */
+	private static function cached() {
+		$stored = get_site_transient( self::CACHE_KEY );
+		return ( is_array( $stored ) && isset( $stored['version'], $stored['zip'] ) ) ? $stored : null;
+	}
+
+	/**
+	 * The latest version WordPress itself recorded for this plugin at its
+	 * last update check, or ''. The placeholder planted for a plugin that has
+	 * never been checked carries no package, and does not count.
+	 *
+	 * @return string
+	 */
+	private static function recorded_version() {
+		$updates = get_site_transient( 'update_plugins' );
+		$plugin  = plugin_basename( TFWP_FILE );
+
+		foreach ( array( 'response', 'no_update' ) as $group ) {
+			if ( ! is_object( $updates ) || ! isset( $updates->$group ) || ! is_array( $updates->$group ) || ! isset( $updates->{$group}[ $plugin ] ) ) {
+				continue;
+			}
+			$item = (object) $updates->{$group}[ $plugin ];
+			if ( ! empty( $item->package ) && ! empty( $item->new_version ) ) {
+				return (string) $item->new_version;
+			}
+		}
+
+		return '';
+	}
+
+	/**
+	 * Ask GitHub now, and record the answer where WordPress keeps its update
+	 * offers.
+	 *
+	 * wp_update_plugins() is not enough on its own: it does nothing when it
+	 * last ran within the past twelve hours, which is most of the time. The
+	 * button then deleted the plugin's copy of the release and fetched nothing
+	 * to replace it, and the screen read "not checked yet" for an update the
+	 * Plugins screen was offering. Saving WordPress's record again always runs
+	 * inject(), which is the GitHub request.
+	 *
+	 * The copy of the last release is left in place. A real check never trusts
+	 * it, and when GitHub cannot be reached it is still the best answer there
+	 * is: better shown with the error than thrown away.
 	 *
 	 * @return array
 	 */
 	public static function check_now() {
 		self::$memo     = null;
 		self::$memo_set = false;
-		delete_site_transient( self::CACHE_KEY );
 		delete_site_transient( self::ERROR_KEY );
+
 		wp_update_plugins();
+
+		if ( ! self::$memo_set ) {
+			$updates = get_site_transient( 'update_plugins' );
+			if ( ! is_object( $updates ) ) {
+				$updates = new stdClass();
+			}
+			set_site_transient( 'update_plugins', $updates );
+		}
+
 		return self::status();
 	}
 
@@ -176,17 +239,13 @@ class TFWP_Updater {
 		$release = self::latest( $network );
 
 		if ( ! $release ) {
-			// A cold cache on a page view must not hide an update that a real
-			// check already stored. Only plant a placeholder when WordPress
+			// Nothing is known: a cold cache on a page view, or GitHub not
+			// answering on a real check. Neither may hide an update that an
+			// earlier check stored. Only plant a placeholder when WordPress
 			// has never heard of this plugin, so the auto-update toggle appears.
-			if ( ! $network ) {
-				if ( ! isset( $transient->response[ $plugin ] ) && ! isset( $transient->no_update[ $plugin ] ) ) {
-					$transient->no_update[ $plugin ] = self::placeholder();
-				}
-				return $transient;
+			if ( ! isset( $transient->response[ $plugin ] ) && ! isset( $transient->no_update[ $plugin ] ) ) {
+				$transient->no_update[ $plugin ] = self::placeholder();
 			}
-			$transient->no_update[ $plugin ] = self::placeholder();
-			unset( $transient->response[ $plugin ] );
 			return $transient;
 		}
 
@@ -457,8 +516,8 @@ class TFWP_Updater {
 			return self::$memo;
 		}
 
-		$cached = get_site_transient( self::CACHE_KEY );
-		$have   = is_array( $cached ) && isset( $cached['version'], $cached['zip'] );
+		$cached = self::cached();
+		$have   = null !== $cached;
 
 		// Page views must not hit GitHub. A real update check must: cron never
 		// sends force-check=1, so treating the 12-hour cache as authoritative

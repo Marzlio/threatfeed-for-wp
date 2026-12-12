@@ -555,6 +555,22 @@ class TFWP_Admin {
 			);
 		}
 
+		if ( '' !== $status['error'] ) {
+			return array(
+				'notices' => array(
+					self::notice(
+						'warning',
+						sprintf(
+							'GitHub could not be reached just now: %s The last release it reported was %s (installed %s).',
+							$status['error'],
+							$status['latest'],
+							$status['installed']
+						)
+					),
+				),
+			);
+		}
+
 		if ( $status['newer'] ) {
 			return array(
 				'notices' => array(

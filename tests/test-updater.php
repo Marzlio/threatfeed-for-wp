@@ -29,8 +29,15 @@ function get_site_transient( $key ) {
 }
 function set_site_transient( $key, $value, $ttl = 0 ) {
 	global $transients;
+	// WordPress runs this filter whenever its update record is saved.
+	if ( 'update_plugins' === $key ) {
+		$value = TFWP_Updater::inject( $value );
+	}
 	$transients[ $key ] = $value;
 	return true;
+}
+function wp_json_encode( $data ) {
+	return json_encode( $data );
 }
 function delete_site_transient( $key ) {
 	global $transients;
@@ -43,7 +50,8 @@ function wp_safe_remote_get( $url, $args = array() ) {
 	return array( 'body' => json_encode( $http_body ), 'response' => array( 'code' => 200 ) );
 }
 function wp_remote_retrieve_response_code( $response ) {
-	return 200;
+	global $http_fail;
+	return empty( $http_fail ) ? 200 : 403;
 }
 function wp_remote_retrieve_body( $response ) {
 	return $response['body'];
@@ -139,6 +147,69 @@ check( 'no raw markdown asterisks left', false === strpos( $log, '**' ) );
 check( 'last_updated comes from the release', isset( $info->last_updated ) && '2026-12-12 01:00:49' === $info->last_updated );
 check( 'description lists features', false !== strpos( $info->sections['description'], '<li><strong>Jails.</strong>' ) );
 check( 'installation section present', false !== strpos( $info->sections['installation'], '<ol>' ) );
+
+echo "== status screen ==\n";
+$file       = 'threatfeed-wp/threatfeed-wp.php';
+$transients = array();
+$reset->setValue( null, false );
+$http_body['body'] = "Arrows \u{2192} and \u{201C}quotes\u{201D}";
+TFWP_Updater::offer( false, array(), $file );
+$status = TFWP_Updater::status();
+check( 'status reads it back', '0.1.6' === $status['latest'] && true === $status['newer'] );
+
+$transients = array( 'tfwp_github_release' => $stale );
+$status     = TFWP_Updater::status();
+check( 'a copy written by an earlier version is still read', '0.1.5' === $status['latest'] && false === $status['newer'] );
+
+$transients = array(
+	'update_plugins' => (object) array(
+		'response'  => array(
+			$file => (object) array(
+				'new_version' => '0.1.6',
+				'package'     => 'https://example.com/threatfeed-wp.zip',
+			),
+		),
+		'no_update' => array(),
+	),
+);
+$status     = TFWP_Updater::status();
+check( 'with no copy of its own, status says what WordPress recorded', '0.1.6' === $status['latest'] && true === $status['newer'] );
+
+$transients = array(
+	'update_plugins' => (object) array(
+		'response'  => array(),
+		'no_update' => array(
+			$file => (object) array(
+				'new_version' => '0.1.5',
+				'package'     => '',
+			),
+		),
+	),
+);
+$status     = TFWP_Updater::status();
+check( 'the never-checked placeholder is not mistaken for an answer', '' === $status['latest'] );
+
+$transients = array();
+$status     = TFWP_Updater::status();
+check( 'nothing stored anywhere is "not checked yet"', '' === $status['latest'] && false === $status['newer'] );
+
+echo "== Check for an update ==\n";
+// WordPress skips its own check when it ran recently. The button must still
+// ask GitHub, and must not throw away the last answer when GitHub refuses.
+function wp_update_plugins() {}
+$transients = array( 'tfwp_github_release' => $stale );
+$reset->setValue( null, false );
+$http_calls = 0;
+$status     = TFWP_Updater::check_now();
+check( 'GitHub is asked even though WordPress skipped its check', 1 === $http_calls );
+check( 'and the answer is shown', '0.1.6' === $status['latest'] && true === $status['newer'] );
+check( 'and WordPress now offers the update', isset( $transients['update_plugins']->response[ $file ] ) && '0.1.6' === $transients['update_plugins']->response[ $file ]->new_version );
+
+$http_fail = true;
+$status    = TFWP_Updater::check_now();
+check( 'when GitHub refuses, the last answer is kept and the error shown', '0.1.6' === $status['latest'] && '' !== $status['error'] );
+check( 'and the update WordPress was offering is still offered', isset( $transients['update_plugins']->response[ $file ] ) );
+$http_fail = false;
 
 echo "== changelog sections ==\n";
 $doc = "# Changelog\n\nintro\n\n## 0.2.0\n\n- two\n\n### Changed\n\n- x\n\n## 0.1.9\n\n- one\n";

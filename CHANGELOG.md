@@ -5,6 +5,18 @@ those notes are what a site shows under "View details" before it updates. Keep
 the entries short and written for a site owner: what changes for them, and what
 stays off until they switch it on.
 
+## 0.2.4
+
+### Fixed
+
+- **"Check for an update" now works.** On Threatfeed → Status → Diagnostics the button left the panel reading "Not checked yet" with the latest release "unknown", even while the Plugins screen was offering the update. It now asks GitHub every time it is pressed and shows the answer.
+- The same panel no longer reads "Not checked yet" when WordPress already knows the latest release.
+- If GitHub cannot be reached, the last release it reported is kept and shown with the error. Before, a failed check could hide an update that was already on offer.
+
+### After updating
+
+Nothing to do.
+
 ## 0.2.3
 
 ### New

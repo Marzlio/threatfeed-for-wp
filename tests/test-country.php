@@ -18,6 +18,23 @@ class TFWP_Settings {
 	}
 }
 
+// The visitor's address and what a lookup said about it, as the rule sees them.
+class TFWP_IP {
+	public static $client = '203.0.113.9';
+	public static function client_ip() {
+		return self::$client;
+	}
+	public static function is_public( $ip ) {
+		return 0 !== strpos( $ip, '10.' ) && 0 !== strpos( $ip, '127.' );
+	}
+}
+class TFWP_Lookup {
+	public static $country = '';
+	public static function cached_details( $ip ) {
+		return '' === self::$country ? null : array( 'country' => self::$country );
+	}
+}
+
 require __DIR__ . '/../includes/class-tfwp-country.php';
 
 $fail = 0;
@@ -93,6 +110,89 @@ if ( $locked ) {
 	TFWP_Settings::$values = array( 'country_source' => 'nonsense' );
 	$source                = TFWP_Country::source();
 	check( 'an unknown source falls back to threatfeed', 'threatfeed' === $source['kind'] );
+
+	$ip = TFWP_IP::$client;
+
+	echo "== the listed countries are turned away ==\n";
+	TFWP_Settings::$values = array(
+		'blocked_countries' => array( 'RU', 'CN' ),
+		'country_source'    => 'cloudflare',
+		'country_scope'     => 'site',
+	);
+	$_SERVER = array( 'HTTP_CF_IPCOUNTRY' => 'RU' );
+	check( 'a listed country is turned away', 'RU' === TFWP_Country::verdict( $ip, false ) );
+	check( 'and the log says which', 'Country rule: RU' === TFWP_Country::reason( 'RU' ) );
+	$_SERVER = array( 'HTTP_CF_IPCOUNTRY' => 'ZA' );
+	check( 'an unlisted country is let in', '' === TFWP_Country::verdict( $ip, false ) );
+	$_SERVER = array();
+	check( 'an unknown country is let in', '' === TFWP_Country::verdict( $ip, false ) );
+	TFWP_Settings::$values['country_unknown'] = 'block';
+	check( 'even when "country not known" is stored: it belongs to the other mode', '' === TFWP_Country::verdict( $ip, false ) && false === TFWP_Country::strict() );
+
+	echo "== only the listed countries are let in ==\n";
+	TFWP_Settings::$values = array(
+		'blocked_countries' => array( 'RU', 'CN' ),
+		'allowed_countries' => array( 'ZA', 'NA' ),
+		'country_mode'      => 'allow',
+		'country_source'    => 'cloudflare',
+		'country_scope'     => 'site',
+	);
+	$_SERVER = array( 'HTTP_CF_IPCOUNTRY' => 'ZA' );
+	check( 'a listed country is let in', '' === TFWP_Country::verdict( $ip, false ) );
+	$_SERVER = array( 'HTTP_CF_IPCOUNTRY' => 'RU' );
+	check( 'any other country is turned away', 'RU' === TFWP_Country::verdict( $ip, false ) );
+	check( 'and the log says why', 'Country rule: RU is not an allowed country' === TFWP_Country::reason( 'RU' ) );
+	$_SERVER = array();
+	check( 'an unknown country is let in by default', '' === TFWP_Country::verdict( $ip, false ) );
+	$_SERVER = array( 'HTTP_CF_IPCOUNTRY' => 'CN' );
+	check( 'the block list is kept but not used', array( 'RU', 'CN' ) === TFWP_Country::blocked() && array( 'ZA', 'NA' ) === TFWP_Country::active() );
+	TFWP_Settings::$values['country_mode'] = 'block';
+	$_SERVER                               = array( 'HTTP_CF_IPCOUNTRY' => 'ZA' );
+	check( 'switching back uses the block list again, untouched', array( 'RU', 'CN' ) === TFWP_Country::active() && '' === TFWP_Country::verdict( $ip, false ) );
+	$_SERVER = array( 'HTTP_CF_IPCOUNTRY' => 'RU' );
+	check( 'and the allow list is not read as a block list', 'RU' === TFWP_Country::verdict( $ip, false ) );
+	TFWP_Settings::$values['country_mode']      = 'allow';
+	TFWP_Settings::$values['allowed_countries'] = array();
+	check( 'an empty allow list is the rule switched off, not "nobody"', '' === TFWP_Country::verdict( $ip, false ) );
+
+	echo "== login paths only ==\n";
+	TFWP_Settings::$values = array(
+		'allowed_countries' => array( 'ZA' ),
+		'country_mode'      => 'allow',
+		'country_source'    => 'cloudflare',
+	);
+	$_SERVER = array( 'HTTP_CF_IPCOUNTRY' => 'RU' );
+	check( 'a page view from elsewhere is let in', '' === TFWP_Country::verdict( $ip, false ) );
+	check( 'a login from elsewhere is turned away', 'RU' === TFWP_Country::verdict( $ip, true ) );
+
+	echo "== country not known ==\n";
+	TFWP_Settings::$values = array(
+		'allowed_countries' => array( 'ZA' ),
+		'country_mode'      => 'allow',
+		'country_unknown'   => 'block',
+		'country_source'    => 'cloudflare',
+		'country_scope'     => 'site',
+	);
+	$_SERVER = array();
+	check( 'strict is on', true === TFWP_Country::strict() );
+	check( 'a visitor with no country is turned away', TFWP_Country::UNKNOWN === TFWP_Country::verdict( $ip, false ) );
+	check( 'and the log says so', false !== strpos( TFWP_Country::reason( TFWP_Country::UNKNOWN ), 'country not known' ) );
+	$_SERVER = array( 'HTTP_CF_IPCOUNTRY' => 'XX' );
+	check( 'Cloudflare saying XX counts as not known', TFWP_Country::UNKNOWN === TFWP_Country::verdict( $ip, false ) );
+	$_SERVER = array( 'HTTP_CF_IPCOUNTRY' => 'ZA' );
+	check( 'a listed country still gets in', '' === TFWP_Country::verdict( $ip, false ) );
+	$_SERVER         = array();
+	TFWP_IP::$client = '10.0.0.5';
+	check( 'the server talking to itself is never turned away', '' === TFWP_Country::verdict( '10.0.0.5', false ) );
+	TFWP_IP::$client = $ip;
+
+	TFWP_Settings::$values['country_source'] = 'threatfeed';
+	check( 'with Threatfeed as the source strict is ignored', false === TFWP_Country::strict() && '' === TFWP_Country::verdict( $ip, true ) );
+	TFWP_Lookup::$country = 'RU';
+	check( 'a country the lookup brought back is still judged', 'RU' === TFWP_Country::verdict( $ip, true ) );
+	TFWP_Lookup::$country = 'ZA';
+	check( 'and a listed one gets in', '' === TFWP_Country::verdict( $ip, true ) );
+	TFWP_Lookup::$country = '';
 }
 
 echo "\n";

@@ -172,7 +172,7 @@ class TFWP_Firewall {
 		// from a call of its own.
 		$country = TFWP_Country::verdict( $ip, self::is_high_value() );
 		if ( '' !== $country ) {
-			return self::deny( 'country', 'Country rule: ' . $country, self::RETRY_AFTER );
+			return self::deny( 'country', TFWP_Country::reason( $country ), self::RETRY_AFTER );
 		}
 
 		return $allow;

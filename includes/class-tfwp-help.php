@@ -198,12 +198,36 @@ class TFWP_Help {
 			),
 
 			// Country rule.
+			'tfwp_country_mode'          => array(
+				'title'       => 'List in use',
+				'what'        => 'Which of the two country lists the rule uses. With the block list, the countries on it are turned away and everyone else is let in. With the allow list, only the countries on it are let in and every other country is turned away. Both lists are kept; only one is used.',
+				'recommended' => 'Block list',
+				'why'         => 'Choose the allow list when every user is in a few known countries: it stops attacks from everywhere else at once, but anyone travelling is refused until their country is added.',
+				'default'     => 'Block list',
+				'doc'         => 'country-rule',
+			),
 			'tfwp_blocked_countries'     => array(
-				'title'       => 'Turn away these countries',
-				'what'        => 'Requests from the countries listed here are refused. Start typing a name or a two-letter code to find a country. An empty list switches the rule off.',
+				'title'       => 'Block list',
+				'what'        => 'The countries that are turned away while the block list is in use. Start typing a name or a two-letter code to find a country. Empty means nobody is turned away.',
 				'recommended' => 'Only countries nobody signs in from',
 				'why'         => 'List a country only when you are sure no user, customer or colleague connects from it, including when travelling. Your own country is refused when you save.',
-				'default'     => 'Empty (rule off)',
+				'default'     => 'Empty',
+				'doc'         => 'country-rule',
+			),
+			'tfwp_allowed_countries'     => array(
+				'title'       => 'Allow list',
+				'what'        => 'The only countries that are let in while the allow list is in use. Start typing a name or a two-letter code to find a country. Empty means the rule is off, never that nobody is let in.',
+				'recommended' => 'Every country your users are in',
+				'why'         => 'Include everywhere your users, customers and colleagues connect from, including when travelling. Your own country is added when you save.',
+				'default'     => 'Empty',
+				'doc'         => 'country-rule',
+			),
+			'tfwp_country_unknown'       => array(
+				'title'       => 'Country not known',
+				'what'        => 'Turns away a visitor whose country is not known. Only applies while the allow list is in use, and needs Cloudflare or your web server as the source.',
+				'recommended' => 'Off',
+				'why'         => 'Switched on, nobody gets in without a stated country, which is the strictest rule. It also means that if the country stops arriving, every visitor is refused until you fix it or use the kill switch.',
+				'default'     => 'Off',
 				'doc'         => 'country-rule',
 			),
 			'tfwp_country_source'        => array(

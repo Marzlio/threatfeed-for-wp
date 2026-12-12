@@ -28,7 +28,8 @@ Around those two:
 - **Known vulnerabilities.** A daily check of the installed WordPress, plugin
   and theme versions against published advisories. See
   [Known vulnerabilities](docs/vulnerabilities.md).
-- **Country rule.** Optional, for the login paths only or the whole site, with
+- **Country rule.** Optional: turn chosen countries away, or let only chosen
+  countries in. For the login paths only or the whole site, with
   the country taken from Cloudflare, your web server or the Threatfeed server.
   See [Country rule](docs/country-rule.md).
 

@@ -275,23 +275,15 @@ class TFWP_Admin {
 	private static function save_countries( array $post ) {
 		$notices = array();
 
-		$raw   = isset( $post['tfwp_blocked_countries'] ) ? (string) $post['tfwp_blocked_countries'] : '';
-		$codes = TFWP_Country::clean_codes( (array) preg_split( '/[\s,;]+/', $raw ) );
-
-		// Two letters that are not a country would sit in the rule and never
-		// match anything, which reads as "blocked" and blocks nobody.
-		$unknown = array();
-		foreach ( $codes as $code ) {
-			if ( ! TFWP_Countries::known( $code ) ) {
-				$meant     = TFWP_Countries::suggestion( $code );
-				$unknown[] = ( '' !== $meant ) ? sprintf( '%s (%s is %s)', $code, TFWP_Countries::name( $meant ), $meant ) : $code;
-			}
-		}
-		if ( ! empty( $unknown ) ) {
-			$codes     = array_values( array_filter( $codes, array( 'TFWP_Countries', 'known' ) ) );
-			$notices[] = self::notice( 'error', sprintf( 1 === count( $unknown ) ? 'Left out of the country rule because it is not a country code: %s.' : 'Left out of the country rule because they are not country codes: %s.', implode( ', ', $unknown ) ) );
-		}
+		$block = self::read_countries( $post, 'tfwp_blocked_countries', $notices );
+		$allow = self::read_countries( $post, 'tfwp_allowed_countries', $notices );
 		$scope = ( isset( $post['tfwp_country_scope'] ) && TFWP_Country::SCOPE_SITE === $post['tfwp_country_scope'] ) ? TFWP_Country::SCOPE_SITE : TFWP_Country::SCOPE_LOGIN;
+
+		// Which list is in use. Both are stored, so the one not in use is still
+		// there when the administrator switches back.
+		$allow_only = isset( $post['tfwp_country_mode'] ) && TFWP_Country::MODE_ALLOW === $post['tfwp_country_mode'];
+		$codes      = $allow_only ? $allow : $block;
+		$strict     = $allow_only && ! empty( $post['tfwp_country_unknown'] );
 
 		// Where the country comes from. A constant in wp-config.php wins, and
 		// then the choice on the screen is not stored at all.
@@ -335,9 +327,30 @@ class TFWP_Admin {
 				$mine = TFWP_Country::of( $ip );
 			}
 
-			if ( '' !== $mine && in_array( $mine, $codes, true ) ) {
+			if ( $allow_only ) {
+				// The list is who gets in, so the danger is the other way round:
+				// leaving your own country off it.
+				if ( '' !== $mine && ! in_array( $mine, $codes, true ) ) {
+					$codes[]   = $mine;
+					$notices[] = self::notice( 'warning', sprintf( '%s was added to the allow list: it is the country you are connecting from, and without it the rule would have locked you out.', TFWP_Countries::label( $mine ) ) );
+				} elseif ( '' === $mine ) {
+					$notices[] = self::notice( 'warning', 'The country rule was saved, but the country of your own address could not be worked out, so it could not be checked that you are on the allowed list. Addresses on the allowlist and signed-in administrators are never blocked by it.' );
+				}
+
+				if ( $strict && '' === $source['name'] ) {
+					$strict    = false;
+					$notices[] = self::notice( 'error', 'Visitors whose country is not known are still let in: turning them away needs Cloudflare or your web server as the source. With the Threatfeed server as the source, the country is missing whenever the server cannot be reached, and every login would be refused.' );
+				} elseif ( $strict && '' === $mine ) {
+					$strict    = false;
+					$notices[] = self::notice( 'error', 'Visitors whose country is not known are still let in: your own request carried no country, so switching that on would have locked you out.' );
+				}
+
+				if ( TFWP_Country::SCOPE_SITE === $scope && '' !== $source['name'] ) {
+					$notices[] = self::notice( 'warning', 'Only the listed countries can now open any page of this site. Search engines, link previews and monitoring services connect from other countries, mostly the United States, and will be turned away unless those countries are on the list or their addresses are on the allowlist.' );
+				}
+			} elseif ( '' !== $mine && in_array( $mine, $codes, true ) ) {
 				$codes     = array_values( array_diff( $codes, array( $mine ) ) );
-				$notices[] = self::notice( 'error', sprintf( '%s was left out of the country rule: it is the country you are connecting from, and the rule would have locked you out.', TFWP_Countries::label( $mine ) ) );
+				$notices[] = self::notice( 'error', sprintf( '%s was left out of the block list: it is the country you are connecting from, and the rule would have locked you out.', TFWP_Countries::label( $mine ) ) );
 			} elseif ( '' === $mine ) {
 				$notices[] = self::notice( 'warning', 'The country rule was saved, but the country of your own address could not be worked out, so it could not be checked against the rule. Addresses on the allowlist and signed-in administrators are never blocked by it.' );
 			}
@@ -351,10 +364,53 @@ class TFWP_Admin {
 			}
 		}
 
-		TFWP_Settings::set( 'blocked_countries', $codes );
+		if ( $allow_only ) {
+			$allow = $codes;
+		} else {
+			$block = $codes;
+		}
+
+		if ( $allow_only && empty( $allow ) ) {
+			$notices[] = self::notice( 'warning', 'The allow list is in use but empty, so the country rule is off. Nobody is turned away for their country until you add the countries to let in.' );
+		}
+
+		TFWP_Settings::set( 'blocked_countries', $block );
+		TFWP_Settings::set( 'allowed_countries', $allow );
+		TFWP_Settings::set( 'country_mode', $allow_only ? TFWP_Country::MODE_ALLOW : TFWP_Country::MODE_BLOCK );
+		TFWP_Settings::set( 'country_unknown', ( $strict && ! empty( $codes ) ) ? 'block' : 'allow' );
 		TFWP_Settings::set( 'country_scope', $scope );
 
 		return $notices;
+	}
+
+	/**
+	 * One of the two country lists as it was posted, with anything that is not
+	 * a country code left out and named in a notice.
+	 *
+	 * @param array  $post
+	 * @param string $field   Field name.
+	 * @param array  $notices Added to.
+	 * @return string[]
+	 */
+	private static function read_countries( array $post, $field, array &$notices ) {
+		$raw   = isset( $post[ $field ] ) ? (string) $post[ $field ] : '';
+		$codes = TFWP_Country::clean_codes( (array) preg_split( '/[\s,;]+/', $raw ) );
+
+		// Two letters that are not a country would sit in the list and never
+		// match anything, which reads as "listed" and does nothing.
+		$unknown = array();
+		foreach ( $codes as $code ) {
+			if ( ! TFWP_Countries::known( $code ) ) {
+				$meant     = TFWP_Countries::suggestion( $code );
+				$unknown[] = ( '' !== $meant ) ? sprintf( '%s (%s is %s)', $code, TFWP_Countries::name( $meant ), $meant ) : $code;
+			}
+		}
+		if ( ! empty( $unknown ) ) {
+			$codes     = array_values( array_filter( $codes, array( 'TFWP_Countries', 'known' ) ) );
+			$notices[] = self::notice( 'error', sprintf( 1 === count( $unknown ) ? 'Left out of the country rule because it is not a country code: %s.' : 'Left out of the country rule because they are not country codes: %s.', implode( ', ', $unknown ) ) );
+		}
+
+		return $codes;
 	}
 
 	/**
@@ -1453,11 +1509,11 @@ class TFWP_Admin {
 		);
 
 		// Country rule.
-		$blocked = TFWP_Country::blocked();
+		$blocked = TFWP_Country::active();
 		$items[] = array(
 			'title' => 'Country rule',
 			'pill'  => empty( $blocked ) ? self::pill( 'Off' ) : self::pill( 'On', 'good' ),
-			'value' => empty( $blocked ) ? 'No country is blocked' : self::country_list( $blocked ),
+			'value' => empty( $blocked ) ? 'No country is blocked' : ( TFWP_Country::MODE_ALLOW === TFWP_Country::mode() ? 'Only ' . self::country_list( $blocked ) : self::country_list( $blocked ) ),
 			'note'  => empty( $blocked ) ? 'Set one up under Settings' : ( TFWP_Country::SCOPE_SITE === TFWP_Country::scope() ? 'Applies to the whole site' : 'Applies to the login paths' ),
 			'tab'   => 'firewall',
 		);
@@ -1524,7 +1580,7 @@ class TFWP_Admin {
 		self::card_close();
 
 		// The rules an owner sets.
-		$blocked = TFWP_Country::blocked();
+		$blocked = TFWP_Country::active();
 		$jails   = TFWP_Jail_Manager::activity( DAY_IN_SECONDS );
 		$rate    = isset( $jails['rate_limit'] ) ? $jails['rate_limit'] : null;
 		$allow   = TFWP_Settings::allowlist();
@@ -1533,7 +1589,12 @@ class TFWP_Admin {
 		echo '<ul class="tfwp-list">';
 		self::list_row( 'Country rule', empty( $blocked ) ? self::pill( 'Off' ) : self::pill( 'On', 'good' ) );
 		if ( ! empty( $blocked ) ) {
-			self::list_row( 'Countries turned away', esc_html( self::country_list( $blocked ) ) );
+			if ( TFWP_Country::MODE_ALLOW === TFWP_Country::mode() ) {
+				self::list_row( 'Allow list: the only countries let in', esc_html( self::country_list( $blocked ) ) );
+				self::list_row( 'Country not known', esc_html( TFWP_Country::strict() ? 'Turned away' : 'Let in' ) );
+			} else {
+				self::list_row( 'Block list: countries turned away', esc_html( self::country_list( $blocked ) ) );
+			}
 			self::list_row( 'Applies to', esc_html( TFWP_Country::SCOPE_SITE === TFWP_Country::scope() ? 'The whole site' : 'The login paths' ) );
 		}
 		$country_source = TFWP_Country::source();
@@ -2540,18 +2601,54 @@ class TFWP_Admin {
 		$seen_custom = TFWP_Country::read( $custom );
 		$disabled    = $source['locked'] ? ' disabled="disabled"' : '';
 
+		$allow_only = TFWP_Country::MODE_ALLOW === TFWP_Country::mode();
+		$lists      = array(
+			TFWP_Country::MODE_BLOCK => array(
+				'field' => 'tfwp_blocked_countries',
+				'title' => 'Block list',
+				'label' => 'Turn away the countries on the block list',
+				'note'  => 'Everyone else is let in. Use this to shut out a few countries that attack the site.',
+				'hint'  => 'Countries that are turned away. Your own country is refused from this list.',
+				'codes' => $blocked,
+			),
+			TFWP_Country::MODE_ALLOW => array(
+				'field' => 'tfwp_allowed_countries',
+				'title' => 'Allow list',
+				'label' => 'Let in only the countries on the allow list',
+				'note'  => 'Every other country is turned away. Use this when all of your users are in a few known countries.',
+				'hint'  => 'The only countries that are let in. Your own country is added to this list when you save.',
+				'codes' => TFWP_Country::allowed(),
+			),
+		);
+		$in_use     = $allow_only ? TFWP_Country::MODE_ALLOW : TFWP_Country::MODE_BLOCK;
+
 		echo '<h2>Country rule</h2>';
 		echo '<table class="form-table" role="presentation"><tbody>';
 
-		// A plain box of codes that assets/admin.js turns into a picker: type a
-		// name or a code, choose from the list. Without the script it stays a
-		// box of codes, and either way the codes are checked when saved.
-		echo '<tr><th scope="row"><label for="tfwp_blocked_countries">Turn away these countries</label>' . TFWP_Help::button( 'tfwp_blocked_countries' ) . '</th><td>'; // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped -- button() escapes.
-		echo '<div class="tfwp-countries" data-tfwp-countries>';
-		echo '<input type="text" id="tfwp_blocked_countries" name="tfwp_blocked_countries" value="' . esc_attr( implode( ', ', $blocked ) ) . '" class="regular-text" autocomplete="off" />';
-		echo '</div>';
-		echo '<p class="description">Start typing a country name or its two-letter code, for example R for Romania, Russia and Rwanda, then choose from the list. No country chosen switches the rule off. Your own country is refused, and an address whose country is not known is never blocked by this rule. <a href="' . esc_url( self::docs_url( 'country-codes' ) ) . '">All country codes</a></p>';
-		echo '</td></tr>';
+		echo '<tr><th scope="row">List in use' . TFWP_Help::button( 'tfwp_country_mode' ) . '</th><td><fieldset><legend class="screen-reader-text">List in use</legend>'; // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped -- button() escapes.
+		foreach ( $lists as $mode => $list ) {
+			echo '<p style="margin:0 0 10px"><label><input type="radio" name="tfwp_country_mode" value="' . esc_attr( $mode ) . '"' . checked( $in_use, $mode, false ) . ' /> <strong>' . esc_html( $list['label'] ) . '</strong></label>';
+			echo '<br /><span class="description">' . esc_html( $list['note'] ) . '</span></p>';
+		}
+		echo '<p class="description">The two lists are kept separately. Switching here changes which one is used and leaves both as they are. An empty list in use means the rule is off.</p>';
+		echo '</fieldset></td></tr>';
+
+		// Each list is a plain box of codes that assets/admin.js turns into a
+		// picker: type a name or a code, choose from the list. Without the
+		// script it stays a box of codes, and either way the codes are checked
+		// when saved.
+		foreach ( $lists as $mode => $list ) {
+			echo '<tr class="tfwp-country-list' . ( $mode === $in_use ? ' is-in-use' : '' ) . '" data-tfwp-country-list="' . esc_attr( $mode ) . '">';
+			echo '<th scope="row"><label for="' . esc_attr( $list['field'] ) . '">' . esc_html( $list['title'] ) . '</label>' . TFWP_Help::button( $list['field'] ); // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped -- button() escapes.
+			echo '<br /><span class="tfwp-list-state tfwp-list-on">' . self::pill( 'In use', 'good' ) . '</span><span class="tfwp-list-state tfwp-list-off">' . self::pill( 'Not in use' ) . '</span></th><td>'; // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped -- pill() escapes.
+			echo '<div class="tfwp-countries" data-tfwp-countries>';
+			echo '<input type="text" id="' . esc_attr( $list['field'] ) . '" name="' . esc_attr( $list['field'] ) . '" value="' . esc_attr( implode( ', ', $list['codes'] ) ) . '" class="regular-text" autocomplete="off" />';
+			echo '</div>';
+			echo '<p class="description">' . esc_html( $list['hint'] ) . ' Start typing a country name or its two-letter code, for example R for Romania, Russia and Rwanda, then choose from the list. <a href="' . esc_url( self::docs_url( 'country-codes' ) ) . '">All country codes</a></p>';
+			echo '</td></tr>';
+		}
+
+		self::row_checkbox( 'Country not known', 'tfwp_country_unknown', TFWP_Country::strict(), 'Turn the visitor away when their country is not known. Only applies when the allow list is in use, and only with Cloudflare or your web server as the source. Left off, a visitor whose country is not known is let in.' );
 
 		echo '<tr><th scope="row">Where the country comes from' . TFWP_Help::button( 'tfwp_country_source' ) . '</th><td><fieldset><legend class="screen-reader-text">Where the country comes from</legend>'; // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped -- button() escapes.
 

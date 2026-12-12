@@ -1262,3 +1262,24 @@
 .tfwp-settings .form-table th {
 	width: 240px;
 }
+
+/* The block list and the allow list: one is in use, the other is kept. */
+
+.tfwp-list-state {
+	display: none;
+	margin-top: 6px;
+}
+
+.tfwp-country-list.is-in-use .tfwp-list-on,
+.tfwp-country-list:not(.is-in-use) .tfwp-list-off {
+	display: inline-block;
+}
+
+.tfwp-country-list:not(.is-in-use) td {
+	opacity: 0.6;
+}
+
+.tfwp-country-list:not(.is-in-use) td:hover,
+.tfwp-country-list:not(.is-in-use) td:focus-within {
+	opacity: 1;
+}

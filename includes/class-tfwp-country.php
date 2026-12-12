@@ -20,7 +20,15 @@
  *   it under Settings, or name it in TFWP_COUNTRY_HEADER, and the rule can
  *   cover the whole site.
  *
- * An address whose country is not known is never blocked by this rule.
+ * There are two lists and one of them is in use at a time. The block list
+ * names the countries to turn away. The allow list names the only countries
+ * that are let in, and everywhere else is turned away: the stricter rule, for
+ * a site whose users are all in a few known places. They are kept apart so
+ * that switching from one to the other never turns a list of countries to
+ * keep out into a list of the only countries let in.
+ *
+ * An address whose country is not known is never blocked by this rule, with
+ * one exception the administrator has to ask for: see strict().
  */
 
 if ( ! defined( 'ABSPATH' ) ) {
@@ -31,6 +39,12 @@ class TFWP_Country {
 
 	const SCOPE_LOGIN = 'login';
 	const SCOPE_SITE  = 'site';
+
+	const MODE_BLOCK = 'block';
+	const MODE_ALLOW = 'allow';
+
+	/** What verdict() returns for a visitor turned away for having no known country. */
+	const UNKNOWN = '??';
 
 	const SOURCE_THREATFEED = 'threatfeed';
 	const SOURCE_CLOUDFLARE = 'cloudflare';
@@ -130,7 +144,49 @@ class TFWP_Country {
 	}
 
 	/**
-	 * Two-letter codes that are turned away, upper case.
+	 * Which list is in use: the countries to turn away, or the only countries
+	 * let in.
+	 */
+	public static function mode() {
+		return self::MODE_ALLOW === TFWP_Settings::get( 'country_mode', self::MODE_BLOCK ) ? self::MODE_ALLOW : self::MODE_BLOCK;
+	}
+
+	/**
+	 * Is a visitor whose country is not known turned away too?
+	 *
+	 * Only ever when the list names the countries let in, the administrator
+	 * asked for it, and the web server or CDN states the country on every
+	 * request. With the Threatfeed server as the source a country is missing
+	 * whenever the server cannot be reached, and this would then lock every
+	 * user out of the login form at once.
+	 */
+	public static function strict() {
+		return self::MODE_ALLOW === self::mode()
+			&& 'block' === TFWP_Settings::get( 'country_unknown', 'allow' )
+			&& self::covers_every_request();
+	}
+
+	/**
+	 * The allow list: the only countries let in when MODE_ALLOW is in use.
+	 *
+	 * @return string[]
+	 */
+	public static function allowed() {
+		$list = TFWP_Settings::get( 'allowed_countries', array() );
+		return is_array( $list ) ? self::clean_codes( $list ) : array();
+	}
+
+	/**
+	 * The list that is in use. Empty means the rule is switched off.
+	 *
+	 * @return string[]
+	 */
+	public static function active() {
+		return self::MODE_ALLOW === self::mode() ? self::allowed() : self::blocked();
+	}
+
+	/**
+	 * The block list: the countries turned away when MODE_BLOCK is in use.
 	 *
 	 * @return string[]
 	 */
@@ -217,11 +273,14 @@ class TFWP_Country {
 	 *
 	 * @param string $ip
 	 * @param bool   $high_value A login, an XML-RPC call or a REST write.
-	 * @return string The country code when it should, '' when not.
+	 * @return string The country code when it should, UNKNOWN when it is turned
+	 *                away for having no known country, '' when it is let in.
 	 */
 	public static function verdict( $ip, $high_value ) {
-		$blocked = self::blocked();
-		if ( empty( $blocked ) ) {
+		$list = self::active();
+		if ( empty( $list ) ) {
+			// An empty list is the rule switched off, in either mode: "let in
+			// nobody" is never what an empty box means.
 			return '';
 		}
 		if ( self::SCOPE_LOGIN === self::scope() && ! $high_value ) {
@@ -230,6 +289,32 @@ class TFWP_Country {
 
 		$country = self::of( $ip );
 
-		return ( '' !== $country && in_array( $country, $blocked, true ) ) ? $country : '';
+		if ( self::MODE_ALLOW !== self::mode() ) {
+			return ( '' !== $country && in_array( $country, $list, true ) ) ? $country : '';
+		}
+
+		if ( '' === $country ) {
+			// Private and loopback addresses have no country and never will:
+			// they are the server talking to itself (WP-Cron, health checks).
+			return ( self::strict() && TFWP_IP::is_public( $ip ) ) ? self::UNKNOWN : '';
+		}
+
+		return in_array( $country, $list, true ) ? '' : $country;
+	}
+
+	/**
+	 * The sentence recorded in the activity log for a verdict.
+	 *
+	 * @param string $verdict What verdict() returned, not ''.
+	 * @return string
+	 */
+	public static function reason( $verdict ) {
+		if ( self::UNKNOWN === $verdict ) {
+			return 'Country rule: country not known, and only listed countries are allowed';
+		}
+		if ( self::MODE_ALLOW === self::mode() ) {
+			return 'Country rule: ' . $verdict . ' is not an allowed country';
+		}
+		return 'Country rule: ' . $verdict;
 	}
 }

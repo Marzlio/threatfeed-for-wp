@@ -127,7 +127,7 @@
 		var status = el( 'span', 'screen-reader-text' );
 		var label  = document.querySelector( 'label[for="' + uid + '"]' );
 
-		chips.setAttribute( 'aria-label', 'Countries turned away' );
+		chips.setAttribute( 'aria-label', 'Countries chosen' );
 
 		input.type = 'text';
 		input.id   = uid + '_search';
@@ -440,6 +440,31 @@
 		} );
 	}
 
+	/* ------------------------------------------- block list or allow list */
+
+	// Marks which of the two country lists is in use as the choice changes,
+	// before the settings are saved.
+	function countryLists() {
+		var radios = document.querySelectorAll( 'input[name="tfwp_country_mode"]' );
+		var rows   = document.querySelectorAll( '[data-tfwp-country-list]' );
+
+		function mark() {
+			var mode = '';
+			Array.prototype.forEach.call( radios, function ( radio ) {
+				if ( radio.checked ) {
+					mode = radio.value;
+				}
+			} );
+			Array.prototype.forEach.call( rows, function ( row ) {
+				row.classList.toggle( 'is-in-use', row.getAttribute( 'data-tfwp-country-list' ) === mode );
+			} );
+		}
+
+		Array.prototype.forEach.call( radios, function ( radio ) {
+			radio.addEventListener( 'change', mark );
+		} );
+	}
+
 	function start() {
 		// With this file running, the panels open by click rather than by
 		// keyboard focus, so Escape can close one without moving the focus.
@@ -447,6 +472,7 @@
 			screen.classList.add( 'tfwp-js' );
 		} );
 		Array.prototype.forEach.call( document.querySelectorAll( '[data-tfwp-countries]' ), countryPicker );
+		countryLists();
 		helpPanels();
 	}
 

@@ -260,7 +260,7 @@ class TFWP_Updater {
 			'Reporting'             => 'Sends attackers back to your Threatfeed server, so a detection on one site protects the rest.',
 			'Login hardening'       => 'Two-factor codes for any user, an optional login challenge, and login messages that do not reveal which usernames exist.',
 			'Known vulnerabilities' => 'Warns when the installed WordPress, plugin or theme versions have published vulnerabilities, with the version that fixes them.',
-			'Country rule'          => 'Blocks chosen countries on the login paths or the whole site.',
+			'Country rule'          => 'Turns chosen countries away, or lets only chosen countries in, on the login paths or the whole site.',
 			'What was blocked'      => 'Daily totals, a 30-day chart and the most persistent addresses, on the Status screen and the dashboard.',
 			'Monitor mode'          => 'Records what would be blocked without blocking it, so a site can be checked before enforcement is switched on.',
 		);

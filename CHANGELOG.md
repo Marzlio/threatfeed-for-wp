@@ -5,6 +5,22 @@ those notes are what a site shows under "View details" before it updates. Keep
 the entries short and written for a site owner: what changes for them, and what
 stays off until they switch it on.
 
+## 0.2.3
+
+### New
+
+- **Allow list.** Settings → Country rule now has two lists: the block list you already have, and a new allow list. Choose which one is in use. With the allow list, only the countries on it are let in and every other country is turned away. Your own country is added to it when you save, so you cannot lock yourself out.
+- **The two lists are kept separately.** Switching between them changes which one is used and leaves both as they are. Each is marked "In use" or "Not in use".
+- **Country not known.** With the allow list in use, you can also turn away visitors whose country is not known. It is off by default and needs Cloudflare or your web server as the country source.
+
+### Changed
+
+- The country field on the Settings screen is now called Block list.
+
+### After updating
+
+Nothing to do. Your country rule becomes the block list and stays in use.
+
 ## 0.2.2
 
 ### New

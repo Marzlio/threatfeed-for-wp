@@ -3,7 +3,7 @@ Tags: security, firewall, blocklist, two-factor, login security
 Requires at least: 5.8
 Tested up to: 7.1
 Requires PHP: 7.4
-Stable tag: 0.2.2
+Stable tag: 0.2.3
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -21,7 +21,7 @@ Around those two:
 * Counts of everything the firewall turned away, with a 30-day chart and a dashboard widget.
 * Two-factor login codes for any account, an optional login challenge, and login messages that do not confirm which usernames exist.
 * A daily check of the installed WordPress, plugin and theme versions against published vulnerabilities.
-* An optional country rule, for the login paths or the whole site.
+* An optional country rule, for the login paths or the whole site: turn chosen countries away, or let only chosen countries in.
 * An optional export of the blocklist to nginx or Cloudflare.
 
 The plugin starts in monitor mode, where it records what it would have blocked and blocks nothing. Signed-in administrators and the allowlist are never blocked.
@@ -54,7 +54,7 @@ Run `wp tfwp disable`, or create an empty file named `threatfeed-wp-disabled` in
 
 = Can it lock me out? =
 
-Signed-in administrators and allowlisted addresses are never blocked, your own address is allowlisted on activation, and the country rule refuses to list the country you are connecting from. If it still happens, use the kill switch above.
+Signed-in administrators and allowlisted addresses are never blocked, your own address is allowlisted on activation, and the country rule never turns away the country you are connecting from. If it still happens, use the kill switch above.
 
 = How does it update? =
 
@@ -94,6 +94,10 @@ Only if you configure the Cloudflare edge export. The blocklist addresses are se
 
 == Changelog ==
 
+= 0.2.3 =
+* New: an allow list for the country rule, kept separately from the block list. With it in use, only the listed countries are let in.
+* New: optionally turn away visitors whose country is not known.
+
 = 0.2.2 =
 * New: country picker on the Settings screen. Type a country name or code and choose from the list.
 * New: an "i" beside every setting with what it does, the recommended value and the default.
@@ -114,6 +118,10 @@ Only if you configure the Cloudflare edge export. The blocklist addresses are se
 The full notes for every version are in CHANGELOG.md and under Threatfeed → Status → Documentation → Changelog.
 
 == Upgrade Notice ==
+
+= 0.2.3 =
+
+The country rule can now let only chosen countries in. Nothing to do after updating.
 
 = 0.2.2 =
 

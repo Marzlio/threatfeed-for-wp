@@ -60,8 +60,9 @@ changing from their defaults:
 3. **Two-factor authentication**: every administrator enrols in their profile.
 4. **Challenge on the login form**: switch on once the Turnstile keys are in
    `wp-config.php`.
-5. **Turn away these countries**: optional. List only countries nobody signs in
-   from, and leave **Applies to** on the login paths.
+5. **Country rule**: optional. Either put a few countries on the block list, or,
+   if all your users are in known countries, put those on the allow list and
+   choose it under **List in use**. Leave **Applies to** on the login paths.
 
 Everything else is best left as it is until the activity log gives you a reason
 to change it.
@@ -128,11 +129,16 @@ profile. The challenge does nothing until `TFWP_TURNSTILE_SITE_KEY` and
 
 | Setting | Default | Recommended | What it does |
 |---|---|---|---|
-| Turn away these countries | Empty (rule off) | Only countries nobody signs in from | Requests from the countries listed here are refused. Start typing a name or a two-letter code to find a country. An empty list switches the rule off. List a country only when you are sure no user, customer or colleague connects from it, including when travelling. Your own country is refused when you save. |
+| List in use | Block list | Block list | Which of the two country lists the rule uses. With the block list, the countries on it are turned away and everyone else is let in. With the allow list, only the countries on it are let in and every other country is turned away. Both lists are kept; only one is used. Choose the allow list when every user is in a few known countries: it stops attacks from everywhere else at once, but anyone travelling is refused until their country is added. |
+| Block list | Empty | Only countries nobody signs in from | The countries that are turned away while the block list is in use. Start typing a name or a two-letter code to find a country. Empty means nobody is turned away. List a country only when you are sure no user, customer or colleague connects from it, including when travelling. Your own country is refused when you save. |
+| Allow list | Empty | Every country your users are in | The only countries that are let in while the allow list is in use. Start typing a name or a two-letter code to find a country. Empty means the rule is off, never that nobody is let in. Include everywhere your users, customers and colleagues connect from, including when travelling. Your own country is added when you save. |
+| Country not known | Off | Off | Turns away a visitor whose country is not known. Only applies while the allow list is in use, and needs Cloudflare or your web server as the source. Switched on, nobody gets in without a stated country, which is the strictest rule. It also means that if the country stops arriving, every visitor is refused until you fix it or use the kill switch. |
 | Where the country comes from | Threatfeed server | Cloudflare if the site is behind it | What tells the plugin which country a visitor is in: the Threatfeed server, Cloudflare, or a GeoIP module on your web server. Choose Cloudflare or your web server only when it reads "Seen on this request" and visitors cannot reach the site any other way. Otherwise keep Threatfeed server, which needs no setup. |
 | Applies to | Logins, XML-RPC and REST writes only | Logins, XML-RPC and REST writes only | Whether the country rule covers only logins, XML-RPC and REST writes, or every request to the site. That stops login attacks and still lets people in those countries read the site. Every request also turns away readers and customers there, and needs Cloudflare or your web server as the source. |
 
-**Turn away these countries** is a picker. Type a letter and it lists the
+The **Block list** and the **Allow list** are kept separately, and **List in
+use** decides which one the rule uses. Switching between them changes nothing
+in either list. Each list is a picker. Type a letter and it lists the
 countries whose name or code starts with it; type more to narrow the list, or
 type a two-letter code. Choose a country with the mouse or with the arrow keys
 and Enter, and it is added as a tag you can remove again. Pasting a list such

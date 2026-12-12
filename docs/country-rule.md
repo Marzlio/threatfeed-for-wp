@@ -2,21 +2,33 @@
 
 "Nobody in this business logs in from outside the country" is a rule many
 small sites can honestly state, and it removes most credential stuffing at a
-stroke. The country rule turns away requests from the countries you list.
+stroke. The country rule decides who gets in by country. It has two lists, kept
+separately, and uses one of them at a time:
 
-It is off until you list at least one country.
+- **Block list.** The countries on it are refused. Everyone else is let in.
+- **Allow list.** Only the countries on it are let in, and every other country
+  is refused. This is the stricter, "deny by default" rule.
+
+The rule is off while the list in use is empty.
 
 ## What you set
 
 Under **Threatfeed → Settings → Country rule**:
 
-1. **Turn away these countries.** Start typing a country's name or its
+1. **List in use.** The block list or the allow list. Switching changes which
+   one the rule uses and leaves both lists as they are, so you can go back
+   without retyping anything. See
+   [Letting only some countries in](#letting-only-some-countries-in).
+2. **Block list** and **Allow list.** Each is marked *In use* or *Not in use*.
+   Start typing a country's name or its
    two-letter code and choose it from the list: typing `R` lists Romania,
    Russia, Rwanda and the others that start with R. Each country you choose
    becomes a tag you can remove again. Leave it empty to switch the rule off.
    All 250 codes are on the [Country codes](country-codes.md) page.
-2. **Where the country comes from.** One of three sources, described below.
-3. **Applies to.** The login paths only (logins, XML-RPC and REST writes), or
+3. **Country not known.** Only for the allow list: whether a visitor
+   whose country is not known is turned away too. Off by default.
+4. **Where the country comes from.** One of three sources, described below.
+5. **Applies to.** The login paths only (logins, XML-RPC and REST writes), or
    every request.
 
 The current state is shown on **Threatfeed → Status → Firewall**, under Rules.
@@ -142,12 +154,73 @@ a file that the database cannot override.
 4. Run in [monitor mode](getting-started.md) first if you are unsure. The log
    then shows `would-block` entries for the rule without turning anyone away.
 
+## Letting only some countries in
+
+Under **List in use** choose the allow list, and put the countries your users
+connect from on the **Allow list**. Your block list is kept as it is and simply
+not used.
+A request from any other country is refused with the usual 403 page, and the
+activity log records it as, for example, `Country rule: RU is not an allowed
+country`.
+
+This suits a site whose users are all in known places: a company intranet, a
+shop that sells in one country, a members' site. Used on the login paths it
+removes almost all login attacks, because they come from everywhere.
+
+What to know before switching it on:
+
+- **Your own country is added for you.** If the country you are connecting from
+  is not on the allow list when you save, it is added, with a message saying so.
+- **An empty allow list is still "off".** It never means "let nobody in", and
+  the save says so.
+- **The lists do not mix.** A country on the block list is never treated as
+  allowed, and switching back to the block list brings back exactly what was
+  there.
+- **Travellers are refused.** A user abroad cannot sign in until their country
+  is added. Signed-in administrators and allowlisted addresses always get in,
+  so an administrator who is already signed in can add it.
+- **For the whole site, think about who else visits.** With *Applies to* set to
+  every request, search engines, link previews when someone shares a page,
+  payment callbacks and uptime monitors are refused too, unless their country
+  is listed or their addresses are on the allowlist. Most of them connect from
+  the United States. Keep the rule on the login paths unless the site is
+  private.
+- **Country data is not exact.** A user on a VPN or a roaming mobile network
+  can appear to be somewhere else.
+
+### Country not known
+
+By default a visitor whose country cannot be worked out is let in, even with
+the allow list in use. That keeps the site working when the country is
+missing.
+
+Ticking **Country not known** turns those visitors away too, so that nobody
+gets in without a stated country. It has three conditions:
+
+1. It only applies while the allow list is in use.
+2. It needs Cloudflare or your web server as the source. With the Threatfeed
+   server as the source the country is missing whenever that server cannot be
+   reached, and every login would be refused; the Settings screen will not let
+   you switch it on.
+3. Your own request must carry a country when you save. If it does not, it is
+   left off, because you would have locked yourself out.
+
+Requests from private and loopback addresses, which is the server talking to
+itself, are never refused for having no country.
+
+If the country ever stops arriving (Cloudflare paused, a GeoIP module removed),
+every visitor without one is refused until it is back. The way out is the
+[kill switch](firewall.md#the-kill-switch), or unticking the box while signed
+in as an administrator.
+
 ## What the rule will not do
 
 - **It never blocks you.** The country you are connecting from is removed from
-  the list when you save, with a message saying so.
-- **It never blocks an unknown country.** If the country of an address cannot
-  be worked out, the request is let through.
+  the block list when you save, and added to the allow list when that is the
+  one in use. Either way a message says so.
+- **It does not block an unknown country unless you ask it to.** If the country
+  of an address cannot be worked out, the request is let through, except with
+  [Country not known](#country-not-known) ticked.
 - **It never blocks the allowlist or signed-in administrators.**
 - **It does not report anyone.** A country block is counted on this site and is
   not sent to Threatfeed as an attack: where someone lives is not evidence of

@@ -2,7 +2,7 @@
 
 The [country rule](country-rule.md) works on two-letter country codes. On the
 Settings screen you do not need to know them: start typing a country's name in
-**Turn away these countries** and choose it from the list. This page is the
+the **Block list** or the **Allow list** and choose it from the list. This page is the
 full list, for looking a code up or for checking what a code in the activity
 log means.
 

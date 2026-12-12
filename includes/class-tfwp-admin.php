@@ -277,6 +277,20 @@ class TFWP_Admin {
 
 		$raw   = isset( $post['tfwp_blocked_countries'] ) ? (string) $post['tfwp_blocked_countries'] : '';
 		$codes = TFWP_Country::clean_codes( (array) preg_split( '/[\s,;]+/', $raw ) );
+
+		// Two letters that are not a country would sit in the rule and never
+		// match anything, which reads as "blocked" and blocks nobody.
+		$unknown = array();
+		foreach ( $codes as $code ) {
+			if ( ! TFWP_Countries::known( $code ) ) {
+				$meant     = TFWP_Countries::suggestion( $code );
+				$unknown[] = ( '' !== $meant ) ? sprintf( '%s (%s is %s)', $code, TFWP_Countries::name( $meant ), $meant ) : $code;
+			}
+		}
+		if ( ! empty( $unknown ) ) {
+			$codes     = array_values( array_filter( $codes, array( 'TFWP_Countries', 'known' ) ) );
+			$notices[] = self::notice( 'error', sprintf( 1 === count( $unknown ) ? 'Left out of the country rule because it is not a country code: %s.' : 'Left out of the country rule because they are not country codes: %s.', implode( ', ', $unknown ) ) );
+		}
 		$scope = ( isset( $post['tfwp_country_scope'] ) && TFWP_Country::SCOPE_SITE === $post['tfwp_country_scope'] ) ? TFWP_Country::SCOPE_SITE : TFWP_Country::SCOPE_LOGIN;
 
 		// Where the country comes from. A constant in wp-config.php wins, and
@@ -323,7 +337,7 @@ class TFWP_Admin {
 
 			if ( '' !== $mine && in_array( $mine, $codes, true ) ) {
 				$codes     = array_values( array_diff( $codes, array( $mine ) ) );
-				$notices[] = self::notice( 'error', sprintf( '%s was left out of the country rule: it is the country you are connecting from, and the rule would have locked you out.', $mine ) );
+				$notices[] = self::notice( 'error', sprintf( '%s was left out of the country rule: it is the country you are connecting from, and the rule would have locked you out.', TFWP_Countries::label( $mine ) ) );
 			} elseif ( '' === $mine ) {
 				$notices[] = self::notice( 'warning', 'The country rule was saved, but the country of your own address could not be worked out, so it could not be checked against the rule. Addresses on the allowlist and signed-in administrators are never blocked by it.' );
 			}
@@ -967,6 +981,17 @@ class TFWP_Admin {
 			return;
 		}
 		wp_enqueue_style( 'tfwp-admin', plugins_url( 'assets/admin.css', TFWP_FILE ), array(), TFWP_VERSION );
+
+		// The country picker and the "i" panels. The screens work without it.
+		wp_enqueue_script( 'tfwp-admin', plugins_url( 'assets/admin.js', TFWP_FILE ), array(), TFWP_VERSION, true );
+		wp_localize_script(
+			'tfwp-admin',
+			'tfwpAdmin',
+			array(
+				'countries' => TFWP_Countries::names(),
+				'aliases'   => TFWP_Countries::aliases(),
+			)
+		);
 	}
 
 	/**
@@ -1450,13 +1475,13 @@ class TFWP_Admin {
 	}
 
 	/**
-	 * "CN, RU, KP and 4 more".
+	 * "China, Russia, North Korea and 4 more".
 	 *
 	 * @param string[] $codes
 	 */
 	private static function country_list( array $codes ) {
 		$shown = array_slice( $codes, 0, 6 );
-		$text  = implode( ', ', $shown );
+		$text  = implode( ', ', array_map( array( 'TFWP_Countries', 'name' ), $shown ) );
 		if ( count( $codes ) > count( $shown ) ) {
 			$text .= sprintf( ' and %d more', count( $codes ) - count( $shown ) );
 		}
@@ -2331,7 +2356,8 @@ class TFWP_Admin {
 
 		echo '<section class="tfwp-card"><div class="tfwp-card-body">';
 		echo '<p class="description">Credentials, the trusted-proxy list and the kill switch live in <code>wp-config.php</code> rather than here, '
-			. 'so a database compromise cannot repoint this plugin at somebody else\'s API or turn enforcement on. See the <a href="' . esc_url( self::docs_url( 'configuration' ) ) . '">configuration reference</a> for the full list.</p>';
+			. 'so a database compromise cannot repoint this plugin at somebody else\'s API or turn enforcement on. See the <a href="' . esc_url( self::docs_url( 'configuration' ) ) . '">configuration reference</a> for the full list. '
+			. 'The <span class="tfwp-help-sample" aria-hidden="true">i</span> beside each setting says what it does, the value we recommend and the value it starts with.</p>';
 
 		echo '<form method="post" action="' . esc_url( self::page_url( self::SETTINGS_SLUG ) ) . '">';
 		wp_nonce_field( self::NONCE . '_save_settings' );
@@ -2427,7 +2453,7 @@ class TFWP_Admin {
 		echo '</tbody></table>';
 
 		echo '<h2>Allowlist</h2>';
-		echo '<table class="form-table" role="presentation"><tbody><tr><th scope="row"><label for="tfwp_allowlist">Never blocked</label></th><td>';
+		echo '<table class="form-table" role="presentation"><tbody><tr><th scope="row"><label for="tfwp_allowlist">Never blocked</label>' . TFWP_Help::button( 'tfwp_allowlist' ) . '</th><td>'; // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped -- button() escapes.
 		printf(
 			'<textarea id="tfwp_allowlist" name="tfwp_allowlist" rows="6" class="large-text code">%s</textarea>',
 			esc_textarea( implode( "\n", (array) $settings['allowlist'] ) )
@@ -2475,7 +2501,7 @@ class TFWP_Admin {
 		echo '<table class="form-table" role="presentation"><tbody>';
 
 		$enrolled = TFWP_Login::enrolled_count();
-		echo '<tr><th scope="row">Two-factor authentication</th><td>';
+		echo '<tr><th scope="row">Two-factor authentication' . TFWP_Help::button( 'tfwp_two_factor' ) . '</th><td>'; // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped -- button() escapes.
 		echo esc_html( sprintf( '%d user%s switched it on.', $enrolled, 1 === $enrolled ? ' has' : 's have' ) );
 		echo ' Each user sets it up for their own account under <a href="' . esc_url( admin_url( 'profile.php#tfwp-2fa' ) ) . '">Users &gt; Profile</a>, with any authenticator app. The Users list shows who has.';
 		if ( ! TFWP_Login::two_factor_active() ) {
@@ -2517,9 +2543,17 @@ class TFWP_Admin {
 		echo '<h2>Country rule</h2>';
 		echo '<table class="form-table" role="presentation"><tbody>';
 
-		self::row_text( 'Turn away these countries', 'tfwp_blocked_countries', implode( ', ', $blocked ), 'Two-letter country codes separated by commas, for example: CN, RU, KP. Empty switches the rule off. Your own country is refused. An address whose country is not known is never blocked by this rule.' );
+		// A plain box of codes that assets/admin.js turns into a picker: type a
+		// name or a code, choose from the list. Without the script it stays a
+		// box of codes, and either way the codes are checked when saved.
+		echo '<tr><th scope="row"><label for="tfwp_blocked_countries">Turn away these countries</label>' . TFWP_Help::button( 'tfwp_blocked_countries' ) . '</th><td>'; // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped -- button() escapes.
+		echo '<div class="tfwp-countries" data-tfwp-countries>';
+		echo '<input type="text" id="tfwp_blocked_countries" name="tfwp_blocked_countries" value="' . esc_attr( implode( ', ', $blocked ) ) . '" class="regular-text" autocomplete="off" />';
+		echo '</div>';
+		echo '<p class="description">Start typing a country name or its two-letter code, for example R for Romania, Russia and Rwanda, then choose from the list. No country chosen switches the rule off. Your own country is refused, and an address whose country is not known is never blocked by this rule. <a href="' . esc_url( self::docs_url( 'country-codes' ) ) . '">All country codes</a></p>';
+		echo '</td></tr>';
 
-		echo '<tr><th scope="row">Where the country comes from</th><td><fieldset><legend class="screen-reader-text">Where the country comes from</legend>';
+		echo '<tr><th scope="row">Where the country comes from' . TFWP_Help::button( 'tfwp_country_source' ) . '</th><td><fieldset><legend class="screen-reader-text">Where the country comes from</legend>'; // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped -- button() escapes.
 
 		$options = array(
 			TFWP_Country::SOURCE_THREATFEED => array(
@@ -2579,9 +2613,12 @@ class TFWP_Admin {
 		echo '<p class="description">A jail counts weighted hits per address and acts when the total passes the threshold inside the window. '
 			. 'Weight matters: one XML-RPC multicall can carry hundreds of login attempts, so it is not worth the same as one ordinary call.</p>';
 
-		echo '<table class="widefat striped"><thead><tr>'
-			. '<th>Jail</th><th>Enabled</th><th>Monitor only</th><th>Threshold</th><th>Window (s)</th><th>Ban (s)</th><th>Maximum ban (s)</th><th>Escalation factor</th>'
-			. '</tr></thead><tbody>';
+		echo '<table class="widefat striped tfwp-jail-settings"><thead><tr><th>Jail</th>';
+		foreach ( array( 'enabled', 'monitor_only', 'threshold', 'window', 'ban_ttl', 'ban_ttl_max', 'escalate' ) as $column ) {
+			$help = TFWP_Help::item( 'tfwp_jail_' . $column );
+			echo '<th>' . esc_html( $help['title'] ) . TFWP_Help::button( 'tfwp_jail_' . $column ) . '</th>'; // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped -- button() escapes.
+		}
+		echo '</tr></thead><tbody>';
 
 		foreach ( TFWP_Jail_Manager::jails() as $name => $jail ) {
 			$base = 'tfwp_jails[' . $name . ']';
@@ -2619,7 +2656,7 @@ class TFWP_Admin {
 
 		echo '<table class="form-table" role="presentation"><tbody>';
 
-		echo '<tr><th scope="row">Targets</th><td>';
+		echo '<tr><th scope="row">Targets' . TFWP_Help::button( 'tfwp_export_targets' ) . '</th><td>'; // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped -- button() escapes.
 		foreach ( array(
 			TFWP_Export::TARGET_NGINX      => 'nginx deny include',
 			TFWP_Export::TARGET_CLOUDFLARE => 'Cloudflare IP list',
@@ -2633,7 +2670,7 @@ class TFWP_Admin {
 		}
 		echo '</td></tr>';
 
-		echo '<tr><th scope="row">nginx include path</th><td><code>' . esc_html( TFWP_Export::nginx_path() ) . '</code>';
+		echo '<tr><th scope="row">nginx include path' . TFWP_Help::button( 'tfwp_export_nginx_path' ) . '</th><td><code>' . esc_html( TFWP_Export::nginx_path() ) . '</code>'; // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped -- button() escapes.
 		echo '<p class="description">';
 		if ( defined( 'TFWP_EXPORT_NGINX_PATH' ) && TFWP_EXPORT_NGINX_PATH ) {
 			echo 'Set by TFWP_EXPORT_NGINX_PATH in wp-config.php.';
@@ -2732,7 +2769,7 @@ class TFWP_Admin {
 	}
 
 	private static function row_text( $label, $name, $value, $note = '', $type = 'text', array $attrs = array() ) {
-		echo '<tr><th scope="row"><label for="' . esc_attr( $name ) . '">' . esc_html( $label ) . '</label></th><td>';
+		echo '<tr><th scope="row"><label for="' . esc_attr( $name ) . '">' . esc_html( $label ) . '</label>' . TFWP_Help::button( $name ) . '</th><td>'; // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped -- button() escapes.
 		printf(
 			'<input type="%s" id="%s" name="%s" value="%s" class="regular-text"%s />',
 			esc_attr( $type ),
@@ -2748,7 +2785,7 @@ class TFWP_Admin {
 	}
 
 	private static function row_checkbox( $label, $name, $checked, $note = '' ) {
-		echo '<tr><th scope="row">' . esc_html( $label ) . '</th><td>';
+		echo '<tr><th scope="row">' . esc_html( $label ) . TFWP_Help::button( $name ) . '</th><td>'; // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped -- button() escapes.
 		echo '<label>' . self::checkbox_input( $name, (bool) $checked ) . ' Enabled</label>'; // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped -- checkbox_input() escapes.
 		if ( '' !== $note ) {
 			echo '<p class="description">' . esc_html( $note ) . '</p>';
@@ -2760,7 +2797,7 @@ class TFWP_Admin {
 	 * @param array<string,string> $options value => label
 	 */
 	private static function row_select( $label, $name, array $options, $selected, $note = '' ) {
-		echo '<tr><th scope="row"><label for="' . esc_attr( $name ) . '">' . esc_html( $label ) . '</label></th><td>';
+		echo '<tr><th scope="row"><label for="' . esc_attr( $name ) . '">' . esc_html( $label ) . '</label>' . TFWP_Help::button( $name ) . '</th><td>'; // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped -- button() escapes.
 		echo '<select id="' . esc_attr( $name ) . '" name="' . esc_attr( $name ) . '">';
 		foreach ( $options as $value => $text ) {
 			printf(

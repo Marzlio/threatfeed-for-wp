@@ -20,6 +20,8 @@ protects the rest. Installation is in the [README](../README.md#install).
   limit.
 - [Country rule](country-rule.md): blocking by country, and the three ways the
   plugin can learn a visitor's country.
+- [Country codes](country-codes.md): every two-letter code the country rule
+  accepts, by name and by code.
 - [Login security](login-security.md): two-factor codes, the login challenge
   and login messages.
 - [Known vulnerabilities](vulnerabilities.md): the daily check of installed
@@ -29,7 +31,8 @@ protects the rest. Installation is in the [README](../README.md#install).
 ## Reference
 
 - [Configuration reference](configuration.md): every `wp-config.php` constant
-  and every field on the Settings screen.
+  and every field on the Settings screen, with the default and the recommended
+  value of each.
 - [Running it](operations.md): heartbeat, cron, multisite, updates and the
   `wp tfwp` commands.
 - [What it stores and what it sends](data-and-privacy.md): the tables and

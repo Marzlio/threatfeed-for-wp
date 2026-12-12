@@ -36,6 +36,12 @@ where it takes the country from, per-jail thresholds and windows, and the
 export configuration. Every field is listed in the
 [configuration reference](configuration.md#the-settings-screen).
 
+Each setting has an **i** beside its name. Clicking it, or resting the pointer
+on it, opens a panel with what the setting does, the recommended value and the
+reason for it, the default, and a link to the guide. Escape or a click
+elsewhere closes it. The countries for the country rule are chosen from a list
+that narrows as you type a name or a code.
+
 Both screens are `manage_options` only, every write checks the capability and a
 nonce, and logged-in administrators are never blocked or jailed regardless of
 what any list says. The decision log records the path of a request, never its

@@ -10,8 +10,11 @@ It is off until you list at least one country.
 
 Under **Threatfeed → Settings → Country rule**:
 
-1. **Turn away these countries.** Two-letter codes separated by commas, for
-   example `CN, RU, KP`. Leave it empty to switch the rule off.
+1. **Turn away these countries.** Start typing a country's name or its
+   two-letter code and choose it from the list: typing `R` lists Romania,
+   Russia, Rwanda and the others that start with R. Each country you choose
+   becomes a tag you can remove again. Leave it empty to switch the rule off.
+   All 250 codes are on the [Country codes](country-codes.md) page.
 2. **Where the country comes from.** One of three sources, described below.
 3. **Applies to.** The login paths only (logins, XML-RPC and REST writes), or
    every request.

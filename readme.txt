@@ -3,7 +3,7 @@ Tags: security, firewall, blocklist, two-factor, login security
 Requires at least: 5.8
 Tested up to: 7.1
 Requires PHP: 7.4
-Stable tag: 0.2.1
+Stable tag: 0.2.2
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -94,6 +94,13 @@ Only if you configure the Cloudflare edge export. The blocklist addresses are se
 
 == Changelog ==
 
+= 0.2.2 =
+* New: country picker on the Settings screen. Type a country name or code and choose from the list.
+* New: an "i" beside every setting with what it does, the recommended value and the default.
+* New: Country codes guide listing all 250 codes.
+* Changed: the configuration reference shows the recommended value of every setting.
+* Changed: a two-letter entry that is not a country code is refused when saving.
+
 = 0.2.1 =
 * Redesigned admin screens, with the status page split into tabs.
 * Documentation readable inside wp-admin.
@@ -107,6 +114,10 @@ Only if you configure the Cloudflare edge export. The blocklist addresses are se
 The full notes for every version are in CHANGELOG.md and under Threatfeed → Status → Documentation → Changelog.
 
 == Upgrade Notice ==
+
+= 0.2.2 =
+
+Country picker and help beside every setting. Nothing to do after updating.
 
 = 0.2.1 =
 Nothing to do after updating. Existing settings keep working.

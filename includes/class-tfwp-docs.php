@@ -63,6 +63,11 @@ class TFWP_Docs {
 				'title' => 'Country rule',
 				'group' => 'Protection',
 			),
+			'country-codes'    => array(
+				'file'  => 'docs/country-codes.md',
+				'title' => 'Country codes',
+				'group' => 'Protection',
+			),
 			'login-security'   => array(
 				'file'  => 'docs/login-security.md',
 				'title' => 'Login security',

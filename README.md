@@ -107,11 +107,12 @@ The guides are in [`docs/`](docs/README.md).
 | Guide | What it covers |
 |---|---|
 | [Getting started](docs/getting-started.md) | Rolling out in monitor mode, then enforcing, and what to switch on next |
-| [Configuration reference](docs/configuration.md) | Every `wp-config.php` constant and every field on the Settings screen |
+| [Configuration reference](docs/configuration.md) | Every `wp-config.php` constant and every field on the Settings screen, with its default and recommended value |
 | [Visitor addresses and trusted proxies](docs/proxies.md) | Cloudflare, nginx and other proxies; getting the real visitor address; IPv6 |
 | [The firewall](docs/firewall.md) | How a request is judged, block counts, the kill switch, the must-use loader |
 | [Jails](docs/jails.md) | The six detectors, their thresholds, bans, and the rate limit |
 | [Country rule](docs/country-rule.md) | Blocking by country with Cloudflare, your web server or the Threatfeed server |
+| [Country codes](docs/country-codes.md) | All 250 two-letter codes the country rule accepts, by name and by code |
 | [Login security](docs/login-security.md) | Two-factor codes, the login challenge, login messages |
 | [Known vulnerabilities](docs/vulnerabilities.md) | The daily check of installed versions |
 | [Admin screens](docs/admin-screens.md) | What each tab shows and does |
@@ -121,6 +122,12 @@ The guides are in [`docs/`](docs/README.md).
 | [Troubleshooting](docs/troubleshooting.md) | Symptoms and what to check |
 
 Changes in each version are in [CHANGELOG.md](CHANGELOG.md).
+
+The guides are kept in step with the code by the tests. Every setting's help
+text, default and recommended value lives in `includes/class-tfwp-help.php`, and
+the country list in `includes/class-tfwp-countries.php`. `tests/test-help.php`
+fails when `docs/configuration.md` or `docs/country-codes.md` says something
+different, or when a field is added to the Settings screen without help.
 
 ## Development
 

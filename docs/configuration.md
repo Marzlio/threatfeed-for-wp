@@ -44,78 +44,134 @@ TTLs, reporting, the allowlist, per-jail thresholds and the export configuration
 Where a `wp-config.php` constant covers the same thing, the constant wins and
 the screen says so.
 
+Every setting has a small **i** beside its name. Click it, or rest the pointer
+on it, and a panel says what the setting does, the value we recommend and why,
+the value it starts with, and which guide says more. The tables below hold the
+same information in one place.
+
+### Recommended settings at a glance
+
+For a site that has just been set up, these are the only settings worth
+changing from their defaults:
+
+1. **Mode**: leave on Monitor for a few days, then switch to Enforce.
+2. **Weekly summary email** and **Email me about new vulnerabilities**: switch
+   both on, and put a mailbox somebody reads in **Send emails to**.
+3. **Two-factor authentication**: every administrator enrols in their profile.
+4. **Challenge on the login form**: switch on once the Turnstile keys are in
+   `wp-config.php`.
+5. **Turn away these countries**: optional. List only countries nobody signs in
+   from, and leave **Applies to** on the login paths.
+
+Everything else is best left as it is until the activity log gives you a reason
+to change it.
+
 ### Enforcement
 
-| Setting | Default | What it does |
-|---|---|---|
-| Mode | Monitor | *Monitor* records what would have happened and blocks nothing. *Enforce* turns matching requests away with a 403. `TFWP_MODE` overrides it. |
-| Block message | Access denied. | Plain text shown on the 403 page. |
-| Minimum confidence | 90 | The confidence floor requested from the feed. Lower means a much larger download and a broader blocklist. |
-| Sync interval | Hourly | Every 15 minutes, hourly, every 6 hours or daily. Changing it rebuilds the scheduled event. |
+| Setting | Default | Recommended | What it does |
+|---|---|---|---|
+| Mode | Monitor | Monitor first, then Enforce | Monitor reaches every decision and records it in the activity log, but turns nobody away. Enforce answers a matching request with a 403 page. Leave a new site in Monitor for a few days. Switch to Enforce once the activity log shows only addresses you would want blocked. |
+| Block message | Access denied. | Access denied. | The plain text shown on the 403 page a blocked visitor sees. Keep it short and do not say why. A reason tells an attacker which rule to work round. |
+| Minimum confidence | 90 | 90 | Every address on the feed has a confidence from 0 to 100. Only addresses at or above this number are downloaded and blocked. Lower numbers block more attackers and more innocent visitors, and make the download much larger. Go below 90 only if you have checked the result in Monitor mode. |
+| Sync interval | Hourly | Hourly | How often the blocklist is downloaded from the Threatfeed server. Use every 15 minutes while a site is under attack. Daily leaves newly listed addresses unblocked for too long. |
+
+`TFWP_MODE` in `wp-config.php` overrides the mode. The sync interval can be
+every 15 minutes, hourly, every 6 hours or daily; changing it rebuilds the
+scheduled event.
 
 ### Live lookups and reporting
 
-| Setting | Default | What it does |
-|---|---|---|
-| Live lookups | On | Ask the server about an address the synced list does not cover. Only for logins, XML-RPC and REST writes, never for page views. |
-| Cache a listed verdict for | 43200 s | How long a "listed" answer is kept. Long, because an attacking address usually keeps attacking. |
-| Cache a clean verdict for | 7200 s | How long a "clean" answer is kept. Short, so an address listed later is not missed for long. |
-| Report attackers upstream | On | Send addresses the jails ban to the server, batched every few minutes. This is what makes a detection here protect other sites. |
-| Report blocked requests | On | Every fifteen minutes, tell the server which listed addresses were turned away and how often. Needs the setting above. |
+| Setting | Default | Recommended | What it does |
+|---|---|---|---|
+| Live lookups | On | On | Asks the server about an address the downloaded list does not cover. Only done for logins, XML-RPC and REST writes, never for page views. Without it a login from an address listed below your confidence floor is not checked, and a country rule that uses the Threatfeed server learns nothing. |
+| Cache a listed verdict for | 43200 | 43200 (12 hours) | How many seconds a "this address is listed" answer is remembered before the server is asked again. An address that is attacking usually keeps attacking, so a long cache costs little and saves many requests. |
+| Cache a clean verdict for | 7200 | 7200 (2 hours) | How many seconds a "this address is not listed" answer is remembered. Longer means an address listed after it was checked is missed for longer. Shorter means more requests to the server. |
+| Report attackers upstream | On | On | Sends the addresses the jails ban on this site to the Threatfeed server, batched every few minutes. This is what makes a detection here protect your other sites. Switched off, this site is still protected but contributes nothing. |
+| Report blocked requests | On | On | Every fifteen minutes, tells the server which listed addresses this site turned away and how many times. Addresses and counts only. It shows the server which listed addresses are still active. Needs "Report attackers upstream" to be on. |
 
 ### Summary email and history
 
-| Setting | Default | What it does |
-|---|---|---|
-| Weekly summary email | Off | Once a week: requests blocked, from how many addresses, and anything needing attention. |
-| Check for known vulnerabilities | On | The daily check described in [Known vulnerabilities](vulnerabilities.md). |
-| Email me about new vulnerabilities | Off | One email when something installed gains a known vulnerability. |
-| Send emails to | site admin address | Addresses separated by commas, used by both emails. |
-| Decision log size | 5000 | Rows kept in the activity log. Daily totals are kept for over a year regardless. |
-| Keep jail hits for | 7 days | How far back the status screen can show jail hits. The jails themselves only look at the last few minutes. |
+| Setting | Default | Recommended | What it does |
+|---|---|---|---|
+| Weekly summary email | Off | On | One email a week: how many requests were blocked, from how many addresses, and anything that needs attention. Switch it on for any site you do not open the Status screen of every week. It is how a stalled sync gets noticed. |
+| Check for known vulnerabilities | On | On | Once a day, asks the server whether the installed WordPress version, plugins or themes have a published vulnerability. Sends names and versions only. An outdated plugin is the usual way a WordPress site is broken into. |
+| Email me about new vulnerabilities | Off | On | Sends one email when something installed is found to have a known vulnerability. Otherwise a finding waits until somebody opens the Status screen. |
+| Send emails to | Site administrator address | A mailbox somebody reads | Who receives the weekly summary and the vulnerability email. Addresses separated by commas. Left empty, the emails go to the site administrator address, which on many sites nobody reads. |
+| Decision log size | 5000 | 5000 | How many rows the activity log keeps before the oldest are removed. Daily totals are kept for over a year whatever this is. Raise it, to 20000 for example, if the log on a busy site covers less than a day. |
+| Keep jail hits for | 7 days | 7 days | How many days of jail hits the Status screen can show. The jails themselves only look at the last few minutes. It only changes how far back you can look. Longer makes the table larger. |
+
+The daily check is described in [Known vulnerabilities](vulnerabilities.md).
 
 ### Allowlist
 
-One address or CIDR per line. Checked before everything else, including on
-`wp-login.php`. Your own address is added when the plugin is activated.
+| Setting | Default | Recommended | What it does |
+|---|---|---|---|
+| Never blocked | Your address at activation | Your fixed addresses only | Addresses and ranges that pass every check, whatever the blocklist, the jails or the country rule say. One address or CIDR per line. Add the office address you manage the site from and services that must always get through, such as an uptime monitor. Keep it short: an address on this list skips every check. |
+
+Checked before everything else, including on `wp-login.php`. Addresses in
+`TFWP_ALLOWLIST` are added to this list and cannot be edited on the screen.
 
 ### Login protection
 
-| Setting | Default | What it does |
-|---|---|---|
-| One message for a wrong login | On | Say "The username or password is incorrect" whichever was wrong, so the form does not confirm which usernames exist. |
-| Warn before a lockout | On | After a failed login, say how many attempts are left, and tell a locked-out visitor how long to wait. |
-| Challenge on the login form | Off | Cloudflare Turnstile on the login, registration and lost-password forms. Does nothing until `TFWP_TURNSTILE_SITE_KEY` and `TFWP_TURNSTILE_SECRET` are set. |
+| Setting | Default | Recommended | What it does |
+|---|---|---|---|
+| Two-factor authentication | Off until a user enrols | On for every administrator | A six-digit code from an authenticator app, asked for after the password. Each user switches it on for their own account in their profile. A stolen or guessed password is then not enough to sign in. Editors and shop managers should have it too. |
+| One message for a wrong login | On | On | Says "The username or password is incorrect" whichever of the two was wrong. WordPress otherwise confirms which usernames exist, which is half of what an attacker needs. |
+| Warn before a lockout | On | On | After a failed login, says how many attempts are left, and tells a locked-out visitor how long to wait. It saves real users from locking themselves out and from asking you why they cannot sign in. |
+| Challenge on the login form | Off | On, once the keys are set | Adds Cloudflare Turnstile to the login, registration and lost-password forms. Needs the two Turnstile keys in wp-config.php. It stops automated login attempts that come from thousands of addresses, which no per-address limit can catch. If Cloudflare cannot be reached, the form still works. |
 
-Two-factor codes have no setting here: each user switches them on in their own
-profile. See [Login security](login-security.md).
+Two-factor codes have no switch here: each user turns them on in their own
+profile. The challenge does nothing until `TFWP_TURNSTILE_SITE_KEY` and
+`TFWP_TURNSTILE_SECRET` are set. See [Login security](login-security.md).
 
 ### Country rule
 
-| Setting | Default | What it does |
-|---|---|---|
-| Turn away these countries | empty | Two-letter codes separated by commas. Empty switches the rule off. Your own country is refused. |
-| Where the country comes from | Threatfeed server | *Threatfeed server*, *Cloudflare* or *My web server*. Each option shows whether the current request carries a country from that source. `TFWP_COUNTRY_HEADER` overrides it. |
-| Variable or header name | TF_COUNTRY | For *My web server*: the server variable or header that holds the country. |
-| Applies to | Logins, XML-RPC and REST writes only | Or every request, which needs Cloudflare or the web server as the source. |
+| Setting | Default | Recommended | What it does |
+|---|---|---|---|
+| Turn away these countries | Empty (rule off) | Only countries nobody signs in from | Requests from the countries listed here are refused. Start typing a name or a two-letter code to find a country. An empty list switches the rule off. List a country only when you are sure no user, customer or colleague connects from it, including when travelling. Your own country is refused when you save. |
+| Where the country comes from | Threatfeed server | Cloudflare if the site is behind it | What tells the plugin which country a visitor is in: the Threatfeed server, Cloudflare, or a GeoIP module on your web server. Choose Cloudflare or your web server only when it reads "Seen on this request" and visitors cannot reach the site any other way. Otherwise keep Threatfeed server, which needs no setup. |
+| Applies to | Logins, XML-RPC and REST writes only | Logins, XML-RPC and REST writes only | Whether the country rule covers only logins, XML-RPC and REST writes, or every request to the site. That stops login attacks and still lets people in those countries read the site. Every request also turns away readers and customers there, and needs Cloudflare or your web server as the source. |
+
+**Turn away these countries** is a picker. Type a letter and it lists the
+countries whose name or code starts with it; type more to narrow the list, or
+type a two-letter code. Choose a country with the mouse or with the arrow keys
+and Enter, and it is added as a tag you can remove again. Pasting a list such
+as `CN, RU, KP` adds them all. Every code is on the
+[Country codes](country-codes.md) page.
+
+Under **Where the country comes from**, each option shows whether the current
+request carries a country from that source. *My web server* has one more field,
+**Variable or header name** (default `TF_COUNTRY`): the server variable or
+header that holds the country. `TFWP_COUNTRY_HEADER` overrides the choice.
 
 The full guide is [Country rule](country-rule.md).
 
 ### Jails
 
-One row per jail: enabled, monitor only, threshold, window, ban length, maximum
-ban and escalation factor. The defaults and what each jail counts are in
-[Jails](jails.md).
+One row per jail, with these columns:
+
+| Column | Default | Recommended | What it does |
+|---|---|---|---|
+| Enabled | On, except Request rate | On, except Request rate | Switches one detector on or off. A jail that is off counts nothing and bans nobody. Leave Request rate off until you have watched it in "Monitor only" and set its threshold above your busiest real visitor. |
+| Monitor only | Off | Off | This one jail records what it would have banned and bans nobody, while the rest of the site enforces. Tick it for a jail that is banning real visitors on this site, while you adjust its threshold. |
+| Threshold | Varies by jail | Keep the default | The weighted number of hits from one address, inside the window, that gets it banned. Lower is stricter and bans more real visitors who mistype a password. Raise it for a jail that bans people it should not. |
+| Window (s) | Varies by jail | Keep the default | The number of seconds over which hits are added up. Older hits no longer count. A longer window catches slow attacks and is harder on real users who try again later. |
+| Ban (s) | Varies by jail | Keep the default | How many seconds an address is banned for the first time it passes the threshold. Repeat offenders get longer bans through the escalation factor, so the first ban can stay short. |
+| Maximum ban (s) | 604800, Request rate 86400 | 604800 (7 days) | The longest a ban can grow to, however many times the address comes back. Addresses change hands, so a ban that never ends eventually blocks somebody innocent. |
+| Escalation factor | 4 | 4 | Each time an address is banned again, its ban is multiplied by this number, up to the maximum. With a one-hour first ban that gives 1 hour, 4 hours, 16 hours and so on. Set 1 to give the same ban every time. |
+
+The defaults for each jail and what each one counts are in [Jails](jails.md).
 
 ### Edge export
 
-| Setting | Default | What it does |
-|---|---|---|
-| Targets | none | nginx deny include, Cloudflare IP list, or both. |
-| nginx entry cap | 250000 | Entries written before the rest are counted as skipped. |
-| Cloudflare entry cap | 10000 | Cloudflare rejects a list over your plan limit outright, so this cannot usefully exceed 10,000 on a free plan. |
-| Shortest IPv4 prefix | 8 | Blocks broader than this are never sent to the edge. |
-| Shortest IPv6 prefix | 32 | As above, for IPv6. |
+| Setting | Default | Recommended | What it does |
+|---|---|---|---|
+| Targets | None | None | Also writes the blocklist to an nginx include file, a Cloudflare IP list, or both, so listed addresses are refused before WordPress runs. Switch a target on only if the site is attacked in volume and you manage the nginx server or the Cloudflare account. Each one needs setup outside WordPress first. |
+| nginx include path | Under uploads | A path outside the web root | The file the nginx target writes. It is shown here and set with TFWP_EXPORT_NGINX_PATH in wp-config.php. The default is under uploads, which the web server will serve to anyone who asks for it. |
+| nginx entry cap | 250000 | 250000 | The most entries written to the nginx file. Anything beyond it is counted as skipped. nginx handles a list this size without trouble. Lower it only if reloads become slow. |
+| Cloudflare entry cap | 10000 | 10000 | The most entries sent to the Cloudflare list. Cloudflare rejects a list over your plan limit outright, so this must not be above the limit. It is 10,000 on a free plan. |
+| Shortest IPv4 prefix | 8 | 8 | Ranges broader than this are never sent to nginx or Cloudflare. A smaller number means a larger range. It stops one bad feed row from blocking a huge part of the internet at the edge, where there is no appeal. A higher number is a stricter guard. |
+| Shortest IPv6 prefix | 32 | 32 | The same guard for IPv6 ranges. A /32 is one provider's whole allocation. Nothing broader should ever be blocked in one row. |
 
 The nginx include path is shown but not editable: where the plugin writes files
 is decided by `TFWP_EXPORT_NGINX_PATH` in `wp-config.php`. See

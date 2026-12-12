@@ -5,6 +5,24 @@ those notes are what a site shows under "View details" before it updates. Keep
 the entries short and written for a site owner: what changes for them, and what
 stays off until they switch it on.
 
+## 0.2.2
+
+### New
+
+- **Country picker.** Settings → Country rule no longer asks for two-letter codes. Start typing a country's name or code and choose it from the list; typing R lists Romania, Russia, Rwanda and the rest. Each country chosen is shown by name and can be removed with one click. Older names such as UK, Holland and Burma are found too.
+- **Help beside every setting.** Each setting has an "i". Click it or rest the pointer on it to see what the setting does, the value we recommend and why, the value it starts with, and a link to the guide.
+- **Country codes guide.** Threatfeed → Status → Documentation has a new page listing all 250 country codes by name and by code.
+- **Recommended settings in the documentation.** The configuration reference now shows the default and the recommended value of every setting, and starts with the five settings worth changing on a new site.
+
+### Changed
+
+- The Status screens show blocked countries by name instead of by code.
+- A two-letter entry that is not a country code is now left out of the country rule when you save, with a message naming it. Before, it was stored and matched nothing.
+
+### After updating
+
+Nothing to do. A country rule you already have is kept and shown as names.
+
 ## 0.2.1
 
 ### New

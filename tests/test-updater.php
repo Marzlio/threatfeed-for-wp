@@ -51,6 +51,12 @@ function wp_remote_retrieve_body( $response ) {
 function is_wp_error( $thing ) {
 	return false;
 }
+function esc_html( $text ) {
+	return htmlspecialchars( (string) $text, ENT_QUOTES, 'UTF-8' );
+}
+function esc_url( $url ) {
+	return htmlspecialchars( (string) $url, ENT_QUOTES, 'UTF-8' );
+}
 
 require __DIR__ . '/../includes/class-tfwp-updater.php';
 
@@ -110,6 +116,38 @@ check(
 	'stored update survives a cache miss',
 	isset( $read->response['threatfeed-wp/threatfeed-wp.php'] )
 );
+
+echo "== details popup ==\n";
+$http_body['body']         = "## What's new\n\n- **Counts.** Every block is counted.\n- Uses `wp tfwp blocks`\n\n<script>alert(1)</script>\n\n**Full Changelog**: https://github.com/Marzlio/threatfeed-for-wp/compare/v0.1.5...v0.1.6\n[docs](https://example.com/a) and [bad](javascript:alert(1))";
+$http_body['published_at'] = '2026-12-12T01:00:49Z';
+$transients                = array();
+$reset                     = new ReflectionProperty( 'TFWP_Updater', 'memo_set' );
+$reset->setAccessible( true );
+$reset->setValue( null, false );
+
+$info = TFWP_Updater::information( false, 'plugin_information', (object) array( 'slug' => 'threatfeed-wp' ) );
+$log  = $info->sections['changelog'];
+check( 'other slugs are left alone', 'x' === TFWP_Updater::information( 'x', 'plugin_information', (object) array( 'slug' => 'other' ) ) );
+check( 'heading is rendered', false !== strpos( $log, '<h4>What&#039;s new</h4>' ) );
+check( 'bullets become a list', false !== strpos( $log, '<ul><li><strong>Counts.</strong> Every block is counted.</li>' ) );
+check( 'inline code is rendered', false !== strpos( $log, '<code>wp tfwp blocks</code>' ) );
+check( 'markup in the notes is escaped', false === strpos( $log, '<script>' ) && false !== strpos( $log, '&lt;script&gt;' ) );
+check( 'bare address becomes a link', false !== strpos( $log, '<a href="https://github.com/Marzlio/threatfeed-for-wp/compare/v0.1.5...v0.1.6">' ) );
+check( 'labelled link is rendered', false !== strpos( $log, '<a href="https://example.com/a">docs</a>' ) );
+check( 'non-https link is not made clickable', false === strpos( $log, 'href="javascript' ) );
+check( 'no raw markdown asterisks left', false === strpos( $log, '**' ) );
+check( 'last_updated comes from the release', isset( $info->last_updated ) && '2026-12-12 01:00:49' === $info->last_updated );
+check( 'description lists features', false !== strpos( $info->sections['description'], '<li><strong>Jails.</strong>' ) );
+check( 'installation section present', false !== strpos( $info->sections['installation'], '<ol>' ) );
+
+echo "== changelog sections ==\n";
+$doc = "# Changelog\n\nintro\n\n## 0.2.0\n\n- two\n\n### Changed\n\n- x\n\n## 0.1.9\n\n- one\n";
+check( 'section for a version stops at the next version', "- two\n\n### Changed\n\n- x" === TFWP_Updater::section_for( $doc, '0.2.0' ) );
+check( 'last section is found', '- one' === TFWP_Updater::section_for( $doc, '0.1.9' ) );
+check( 'unknown version gives nothing', '' === TFWP_Updater::section_for( $doc, '9.9.9' ) );
+$shipped = TFWP_Updater::section_for( file_get_contents( __DIR__ . '/../CHANGELOG.md' ), '0.2.0' );
+check( 'shipped CHANGELOG.md has a 0.2.0 section', '' !== $shipped );
+check( 'shipped notes render to a list', false !== strpos( TFWP_Updater::notes_html( $shipped ), '<ul><li>' ) );
 
 echo "\n";
 if ( $fail ) {

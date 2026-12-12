@@ -20,6 +20,20 @@ jobs:
           grep -q "Version:     ${VERSION}" threatfeed-wp.php
           grep -q "define( 'TFWP_VERSION', '${VERSION}' );" threatfeed-wp.php
 
+      - name: Release notes from CHANGELOG.md
+        run: |
+          VERSION="${GITHUB_REF_NAME#v}"
+          awk -v v="$VERSION" '
+            /^## / { if (found) exit; found = ($2 == v || $2 == "v" v); next }
+            found  { print }
+          ' CHANGELOG.md > "$RUNNER_TEMP/notes.md"
+          # These notes are what every site shows under "View details".
+          if ! grep -q '[^[:space:]]' "$RUNNER_TEMP/notes.md"; then
+            echo "CHANGELOG.md has no section for ${VERSION}" >&2
+            exit 1
+          fi
+          cat "$RUNNER_TEMP/notes.md"
+
       - name: Build threatfeed-wp.zip
         run: |
           STAGE="$(mktemp -d)"
@@ -39,5 +53,5 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           files: dist/threatfeed-wp.zip
-          generate_release_notes: true
+          body_path: ${{ runner.temp }}/notes.md
           fail_on_unmatched_files: true

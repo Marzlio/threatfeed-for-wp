@@ -34,7 +34,7 @@ class TFWP_Updater {
 	 * Release fetched during this request, so the hostname filter and pre_set
 	 * share one GitHub round trip.
 	 *
-	 * @var array{version:string,zip:string,url:string,body:string}|null
+	 * @var array{version:string,zip:string,url:string,body:string,published?:string}|null
 	 */
 	private static $memo = null;
 
@@ -217,22 +217,196 @@ class TFWP_Updater {
 		$release = self::latest( true );
 		$version = $release ? $release['version'] : TFWP_VERSION;
 		$zip     = $release ? $release['zip'] : '';
-		$changelog = ( $release && '' !== $release['body'] ) ? $release['body'] : 'See the release notes on GitHub.';
+		$notes   = ( $release && '' !== trim( $release['body'] ) ) ? $release['body'] : self::bundled_notes();
 
-		return (object) array(
+		$info = array(
 			'name'          => 'Threatfeed WP',
 			'slug'          => self::SLUG,
 			'version'       => $version,
-			'author'        => 'Threatfeed',
+			'author'        => '<a href="https://github.com/' . self::REPO . '">Threatfeed</a>',
 			'homepage'      => 'https://github.com/' . self::REPO,
 			'download_link' => $zip,
 			'requires'      => '5.8',
 			'requires_php'  => '7.4',
 			'sections'      => array(
-				'description' => 'Blocks traffic from addresses on your Threatfeed blocklist and reports attackers back, so a detection on one site protects the rest.',
-				'changelog'   => nl2br( esc_html( $changelog ) ),
+				'description'  => self::description_html(),
+				'installation' => self::installation_html(),
+				'changelog'    => '' !== $notes
+					? self::notes_html( $notes )
+					: '<p>See the release notes on GitHub.</p>',
 			),
 		);
+
+		if ( $release && ! empty( $release['published'] ) ) {
+			$stamp = strtotime( $release['published'] );
+			if ( $stamp ) {
+				$info['last_updated'] = gmdate( 'Y-m-d H:i:s', $stamp );
+			}
+		}
+
+		return (object) $info;
+	}
+
+	/**
+	 * What the plugin does, for the details popup. Kept here and not fetched,
+	 * so it describes the copy that is installed.
+	 *
+	 * @return string
+	 */
+	private static function description_html() {
+		$features = array(
+			'Shared blocklist'      => 'Turns away addresses on your Threatfeed blocklist before WordPress loads the page.',
+			'Jails'                 => 'Bans addresses that attack this site: failed logins, XML-RPC amplification, probe scanning, username enumeration and REST authentication abuse.',
+			'Reporting'             => 'Sends attackers back to your Threatfeed server, so a detection on one site protects the rest.',
+			'Login hardening'       => 'Two-factor codes for any user, an optional login challenge, and login messages that do not reveal which usernames exist.',
+			'Known vulnerabilities' => 'Warns when the installed WordPress, plugin or theme versions have published vulnerabilities, with the version that fixes them.',
+			'Country rule'          => 'Blocks chosen countries on the login paths or the whole site.',
+			'What was blocked'      => 'Daily totals, a 30-day chart and the most persistent addresses, on the Status screen and the dashboard.',
+			'Monitor mode'          => 'Records what would be blocked without blocking it, so a site can be checked before enforcement is switched on.',
+		);
+
+		$html  = '<p>Threatfeed WP connects this site to your Threatfeed server. It blocks addresses the server already knows are hostile, bans the ones that attack this site, and reports them back so every other site and firewall on the same server is protected too.</p>';
+		$html .= '<ul>';
+		foreach ( $features as $name => $text ) {
+			$html .= '<li><strong>' . esc_html( $name ) . '.</strong> ' . esc_html( $text ) . '</li>';
+		}
+		$html .= '</ul>';
+		$html .= '<p>It needs a Threatfeed server and a client token from it. It is not a malware scanner and does not replace backups or updates.</p>';
+
+		return $html;
+	}
+
+	/**
+	 * @return string
+	 */
+	private static function installation_html() {
+		return '<ol>'
+			. '<li>Add the server address and client token to <code>wp-config.php</code>, as shown in <code>wp-config.sample.php</code>.</li>'
+			. '<li>Activate the plugin. It starts in monitor mode and blocks nothing yet.</li>'
+			. '<li>Open Threatfeed → Status and confirm the blocklist has synced and that the address it shows for you is correct.</li>'
+			. '<li>Read the decision log for a few days, allowlist anything that should not be blocked, then switch to enforce.</li>'
+			. '</ol>'
+			. '<p>The README on the plugin homepage covers proxies, cron and troubleshooting in full.</p>';
+	}
+
+	/**
+	 * Notes for the installed version from the CHANGELOG.md shipped with the
+	 * plugin. Used when GitHub cannot be reached or the release has no notes.
+	 *
+	 * @return string
+	 */
+	private static function bundled_notes() {
+		$file = dirname( TFWP_FILE ) . '/CHANGELOG.md';
+		if ( ! is_readable( $file ) ) {
+			return '';
+		}
+		$text = file_get_contents( $file ); // phpcs:ignore WordPress.WP.AlternativeFunctions.file_get_contents_file_get_contents
+		if ( ! is_string( $text ) ) {
+			return '';
+		}
+		return self::section_for( $text, TFWP_VERSION );
+	}
+
+	/**
+	 * The body of one `## <version>` section of a changelog.
+	 *
+	 * @param string $text
+	 * @param string $version
+	 * @return string
+	 */
+	public static function section_for( $text, $version ) {
+		$lines = preg_split( '/\r\n|\r|\n/', (string) $text );
+		$out   = array();
+		$in    = false;
+		foreach ( $lines as $line ) {
+			if ( preg_match( '/^##\s+v?([0-9][^\s]*)\s*$/', $line, $m ) ) {
+				if ( $in ) {
+					break;
+				}
+				$in = ( $m[1] === $version );
+				continue;
+			}
+			if ( $in ) {
+				$out[] = $line;
+			}
+		}
+		return trim( implode( "\n", $out ) );
+	}
+
+	/**
+	 * Release notes are written in a small subset of Markdown: headings,
+	 * bullets, bold, inline code and https links. Everything is escaped first,
+	 * so nothing in a release body can reach the admin screen as markup.
+	 *
+	 * @param string $markdown
+	 * @return string
+	 */
+	public static function notes_html( $markdown ) {
+		$lines   = preg_split( '/\r\n|\r|\n/', (string) $markdown );
+		$html    = '';
+		$in_list = false;
+
+		foreach ( $lines as $line ) {
+			$line = rtrim( $line );
+
+			if ( preg_match( '/^\s*[-*]\s+(.+)$/', $line, $m ) ) {
+				if ( ! $in_list ) {
+					$html   .= '<ul>';
+					$in_list = true;
+				}
+				$html .= '<li>' . self::inline_html( $m[1] ) . '</li>';
+				continue;
+			}
+
+			if ( $in_list ) {
+				$html   .= '</ul>';
+				$in_list = false;
+			}
+
+			if ( '' === trim( $line ) ) {
+				continue;
+			}
+			if ( preg_match( '/^#{1,6}\s+(.+)$/', $line, $m ) ) {
+				$html .= '<h4>' . self::inline_html( $m[1] ) . '</h4>';
+				continue;
+			}
+			$html .= '<p>' . self::inline_html( $line ) . '</p>';
+		}
+
+		if ( $in_list ) {
+			$html .= '</ul>';
+		}
+
+		return $html;
+	}
+
+	/**
+	 * @param string $text
+	 * @return string
+	 */
+	private static function inline_html( $text ) {
+		$text = esc_html( $text );
+
+		// [label](https://...) first, then bare addresses that are left.
+		$text = preg_replace_callback(
+			'/\[([^\]]+)\]\((https:\/\/[^\s)]+)\)/',
+			static function ( $m ) {
+				return '<a href="' . esc_url( $m[2] ) . '">' . $m[1] . '</a>';
+			},
+			$text
+		);
+		$text = preg_replace_callback(
+			'/(?<![">])\bhttps:\/\/[^\s<]+[^\s<.,;:)]/',
+			static function ( $m ) {
+				return '<a href="' . esc_url( $m[0] ) . '">' . $m[0] . '</a>';
+			},
+			$text
+		);
+
+		$text = preg_replace( '/\*\*([^*]+)\*\*/', '<strong>$1</strong>', $text );
+		$text = preg_replace( '/`([^`]+)`/', '<code>$1</code>', $text );
+
+		return $text;
 	}
 
 	/**
@@ -276,7 +450,7 @@ class TFWP_Updater {
 
 	/**
 	 * @param bool $network
-	 * @return array{version:string,zip:string,url:string,body:string}|null
+	 * @return array{version:string,zip:string,url:string,body:string,published?:string}|null
 	 */
 	private static function latest( $network ) {
 		if ( self::$memo_set ) {
@@ -308,7 +482,7 @@ class TFWP_Updater {
 	}
 
 	/**
-	 * @return array{version:string,zip:string,url:string,body:string}|null
+	 * @return array{version:string,zip:string,url:string,body:string,published?:string}|null
 	 */
 	private static function fetch() {
 		$response = wp_safe_remote_get(
@@ -359,6 +533,7 @@ class TFWP_Updater {
 			'zip'     => $zip,
 			'url'     => isset( $body['html_url'] ) ? (string) $body['html_url'] : 'https://github.com/' . self::REPO . '/releases',
 			'body'    => isset( $body['body'] ) ? (string) $body['body'] : '',
+			'published' => isset( $body['published_at'] ) ? (string) $body['published_at'] : '',
 		);
 	}
 
@@ -367,7 +542,7 @@ class TFWP_Updater {
 	}
 
 	/**
-	 * @param array{version:string,zip:string,url:string,body:string} $release
+	 * @param array{version:string,zip:string,url:string,body:string,published?:string} $release
 	 * @return object
 	 */
 	private static function item( array $release ) {

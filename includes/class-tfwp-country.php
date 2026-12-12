@@ -16,8 +16,9 @@
  *   exactly those requests.
  *
  *   From the web server or CDN, when one states the country on every request
- *   (Cloudflare's CF-IPCountry, the nginx and Apache GeoIP modules). Name it
- *   in TFWP_COUNTRY_HEADER and the rule can cover the whole site.
+ *   (Cloudflare's CF-IPCountry, the nginx and Apache GeoIP modules). Choose
+ *   it under Settings, or name it in TFWP_COUNTRY_HEADER, and the rule can
+ *   cover the whole site.
  *
  * An address whose country is not known is never blocked by this rule.
  */
@@ -30,6 +31,103 @@ class TFWP_Country {
 
 	const SCOPE_LOGIN = 'login';
 	const SCOPE_SITE  = 'site';
+
+	const SOURCE_THREATFEED = 'threatfeed';
+	const SOURCE_CLOUDFLARE = 'cloudflare';
+	const SOURCE_SERVER     = 'server';
+
+	const CLOUDFLARE_HEADER = 'CF-IPCountry';
+	const DEFAULT_VARIABLE  = 'TF_COUNTRY';
+
+	/**
+	 * Where the visitor's country comes from.
+	 *
+	 * TFWP_COUNTRY_HEADER in wp-config.php wins when it is set, so a site that
+	 * was configured there keeps working and cannot be changed from the screen.
+	 *
+	 * @return array{kind:string,name:string,locked:bool}
+	 */
+	public static function source() {
+		if ( defined( 'TFWP_COUNTRY_HEADER' ) && TFWP_COUNTRY_HEADER ) {
+			$name = self::clean_name( (string) TFWP_COUNTRY_HEADER );
+			return array(
+				'kind'   => ( 0 === strcasecmp( $name, self::CLOUDFLARE_HEADER ) ) ? self::SOURCE_CLOUDFLARE : self::SOURCE_SERVER,
+				'name'   => $name,
+				'locked' => true,
+			);
+		}
+
+		$kind = (string) TFWP_Settings::get( 'country_source', self::SOURCE_THREATFEED );
+
+		if ( self::SOURCE_CLOUDFLARE === $kind ) {
+			return array(
+				'kind'   => self::SOURCE_CLOUDFLARE,
+				'name'   => self::CLOUDFLARE_HEADER,
+				'locked' => false,
+			);
+		}
+
+		if ( self::SOURCE_SERVER === $kind ) {
+			$name = self::clean_name( (string) TFWP_Settings::get( 'country_header', self::DEFAULT_VARIABLE ) );
+			if ( '' !== $name ) {
+				return array(
+					'kind'   => self::SOURCE_SERVER,
+					'name'   => $name,
+					'locked' => false,
+				);
+			}
+		}
+
+		return array(
+			'kind'   => self::SOURCE_THREATFEED,
+			'name'   => '',
+			'locked' => false,
+		);
+	}
+
+	/**
+	 * A header or server variable name, or '' when it is not one.
+	 */
+	public static function clean_name( $name ) {
+		$name = trim( (string) $name );
+		return preg_match( '/^[A-Za-z][A-Za-z0-9_-]{0,63}$/', $name ) ? $name : '';
+	}
+
+	/**
+	 * Does the front end state the country on every request?
+	 */
+	public static function covers_every_request() {
+		$source = self::source();
+		return '' !== $source['name'];
+	}
+
+	/**
+	 * What a named header or server variable says on this request, or ''.
+	 *
+	 * @param string $name
+	 * @return string Two-letter code, upper case.
+	 */
+	public static function read( $name ) {
+		$name = strtoupper( str_replace( '-', '_', self::clean_name( $name ) ) );
+		if ( '' === $name ) {
+			return '';
+		}
+
+		$value = '';
+		if ( 0 !== strpos( $name, 'HTTP_' ) && isset( $_SERVER[ $name ] ) ) {
+			$value = (string) $_SERVER[ $name ]; // phpcs:ignore WordPress.Security.ValidatedSanitizedInput
+		} else {
+			$key = ( 0 === strpos( $name, 'HTTP_' ) ) ? $name : 'HTTP_' . $name;
+			if ( isset( $_SERVER[ $key ] ) ) {
+				$value = (string) $_SERVER[ $key ]; // phpcs:ignore WordPress.Security.ValidatedSanitizedInput
+			}
+		}
+
+		$value = strtoupper( trim( $value ) );
+
+		// XX and T1 are Cloudflare's "unknown" and "Tor": not countries.
+		return ( preg_match( '/^[A-Z]{2}$/', $value ) && 'XX' !== $value && 'T1' !== $value ) ? $value : '';
+	}
 
 	/**
 	 * Two-letter codes that are turned away, upper case.
@@ -68,8 +166,9 @@ class TFWP_Country {
 	/**
 	 * The country the web server or CDN states for this request, or ''.
 	 *
-	 * Naming a header in wp-config is the administrator's statement that the
-	 * front end sets it on every request, overwriting anything a visitor
+	 * Choosing a source under Settings, or naming a header in wp-config, is the
+	 * administrator's statement that the front end sets it on every request,
+	 * overwriting anything a visitor
 	 * sent. Cloudflare does that for CF-IPCountry; the GeoIP modules set a
 	 * server variable a visitor cannot send at all. The peer address is not
 	 * checked as well, because the usual setup (mod_remoteip, nginx real_ip)
@@ -82,29 +181,8 @@ class TFWP_Country {
 	 * @return string
 	 */
 	public static function from_server() {
-		if ( ! defined( 'TFWP_COUNTRY_HEADER' ) || ! TFWP_COUNTRY_HEADER ) {
-			return '';
-		}
-
-		$name = strtoupper( str_replace( '-', '_', trim( (string) TFWP_COUNTRY_HEADER ) ) );
-		if ( '' === $name ) {
-			return '';
-		}
-
-		$value = '';
-		if ( 0 !== strpos( $name, 'HTTP_' ) && isset( $_SERVER[ $name ] ) ) {
-			$value = (string) $_SERVER[ $name ]; // phpcs:ignore WordPress.Security.ValidatedSanitizedInput
-		} else {
-			$key = ( 0 === strpos( $name, 'HTTP_' ) ) ? $name : 'HTTP_' . $name;
-			if ( isset( $_SERVER[ $key ] ) ) {
-				$value = (string) $_SERVER[ $key ]; // phpcs:ignore WordPress.Security.ValidatedSanitizedInput
-			}
-		}
-
-		$value = strtoupper( trim( $value ) );
-
-		// XX and T1 are Cloudflare's "unknown" and "Tor": not countries.
-		return ( preg_match( '/^[A-Z]{2}$/', $value ) && 'XX' !== $value ) ? $value : '';
+		$source = self::source();
+		return ( '' === $source['name'] ) ? '' : self::read( $source['name'] );
 	}
 
 	/**
@@ -117,7 +195,7 @@ class TFWP_Country {
 	 * @return string
 	 */
 	public static function of( $ip ) {
-		if ( $ip === TFWP_IP::client_ip() ) {
+		if ( TFWP_IP::client_ip() === $ip ) {
 			$stated = self::from_server();
 			if ( '' !== $stated ) {
 				return $stated;

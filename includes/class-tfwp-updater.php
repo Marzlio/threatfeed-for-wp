@@ -387,7 +387,7 @@ class TFWP_Updater {
 	private static function inline_html( $text ) {
 		$text = esc_html( $text );
 
-		// [label](https://...) first, then bare addresses that are left.
+		// Markdown links first, then any bare addresses that are left.
 		$text = preg_replace_callback(
 			'/\[([^\]]+)\]\((https:\/\/[^\s)]+)\)/',
 			static function ( $m ) {
@@ -529,10 +529,10 @@ class TFWP_Updater {
 		}
 
 		return array(
-			'version' => ltrim( (string) $body['tag_name'], 'v' ),
-			'zip'     => $zip,
-			'url'     => isset( $body['html_url'] ) ? (string) $body['html_url'] : 'https://github.com/' . self::REPO . '/releases',
-			'body'    => isset( $body['body'] ) ? (string) $body['body'] : '',
+			'version'   => ltrim( (string) $body['tag_name'], 'v' ),
+			'zip'       => $zip,
+			'url'       => isset( $body['html_url'] ) ? (string) $body['html_url'] : 'https://github.com/' . self::REPO . '/releases',
+			'body'      => isset( $body['body'] ) ? (string) $body['body'] : '',
 			'published' => isset( $body['published_at'] ) ? (string) $body['published_at'] : '',
 		);
 	}

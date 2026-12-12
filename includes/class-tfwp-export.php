@@ -276,7 +276,7 @@ class TFWP_Export {
 			// therefore atomic. A temp file in the system temp dir would make it
 			// a copy, which is exactly the half-written read we are avoiding.
 			$tmp    = $path . '.tmp-' . wp_generate_password( 8, false, false );
-			$handle = @fopen( $tmp, 'wb' ); // phpcs:ignore WordPress.WP.AlternativeFunctions
+			$handle = @fopen( $tmp, 'wb' ); // phpcs:ignore WordPress.WP.AlternativeFunctions, WordPress.PHP.NoSilencedErrors.Discouraged -- written beside the target and renamed, so nginx never reads half a file; failures are reported below.
 			if ( ! $handle ) {
 				$report['error'] = sprintf( 'Cannot open %s for writing.', $tmp );
 				return self::finish( $report );
@@ -291,7 +291,7 @@ class TFWP_Export {
 			if ( $dry_run ) {
 				return true;
 			}
-			$written = @fwrite( $handle, $line ); // phpcs:ignore WordPress.WP.AlternativeFunctions
+			$written = @fwrite( $handle, $line ); // phpcs:ignore WordPress.WP.AlternativeFunctions, WordPress.PHP.NoSilencedErrors.Discouraged
 			if ( false === $written ) {
 				$failed = 'Write failed part way through the include.';
 				return false;
@@ -318,7 +318,7 @@ class TFWP_Export {
 			if ( ! $write( 'deny ' . $cidr . ";\n" ) ) {
 				return self::STOP;
 			}
-			$exported++;
+			++$exported;
 			return self::ACCEPTED;
 		};
 
@@ -334,13 +334,13 @@ class TFWP_Export {
 
 		if ( ! $dry_run ) {
 			@fflush( $handle ); // phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged
-			@fclose( $handle ); // phpcs:ignore WordPress.WP.AlternativeFunctions
+			@fclose( $handle ); // phpcs:ignore WordPress.WP.AlternativeFunctions, WordPress.PHP.NoSilencedErrors.Discouraged
 		}
 
 		$error = ( '' !== $walk['error'] ) ? $walk['error'] : $failed;
 		if ( '' !== $error ) {
 			if ( '' !== $tmp ) {
-				@unlink( $tmp ); // phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged
+				wp_delete_file( $tmp );
 			}
 			$report['error'] = $error;
 			return self::finish( $report );
@@ -352,9 +352,9 @@ class TFWP_Export {
 			return self::finish( $report );
 		}
 
-		@chmod( $tmp, 0644 ); // phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged
-		if ( ! @rename( $tmp, $path ) ) { // phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged
-			@unlink( $tmp ); // phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged
+		@chmod( $tmp, 0644 ); // phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged, WordPress.WP.AlternativeFunctions.file_system_operations_chmod -- WP_Filesystem may be FTP-backed and cannot give an atomic local rename.
+		if ( ! @rename( $tmp, $path ) ) { // phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged, WordPress.WP.AlternativeFunctions.rename_rename -- the atomic step; see above.
+			wp_delete_file( $tmp );
 			$report['error'] = sprintf( 'Could not move the include into place at %s.', $path );
 			return self::finish( $report );
 		}
@@ -769,12 +769,12 @@ class TFWP_Export {
 
 			foreach ( $rows as $row ) {
 				$last_id = (int) $row['id'];
-				$out['rows']++;
+				++$out['rows'];
 
 				$start = isset( $row['ip_start'] ) ? (string) $row['ip_start'] : '';
 				$end   = isset( $row['ip_end'] ) ? (string) $row['ip_end'] : '';
 				if ( 16 !== strlen( $start ) || 16 !== strlen( $end ) || strcmp( $start, $end ) > 0 ) {
-					$out['skipped']++;
+					++$out['skipped'];
 					continue;
 				}
 
@@ -785,12 +785,12 @@ class TFWP_Export {
 				$end_text   = TFWP_IP::from_binary( $end );
 				if ( false === $start_text || false === $end_text
 					|| ! TFWP_IP::is_public( $start_text ) || ! TFWP_IP::is_public( $end_text ) ) {
-					$out['skipped']++;
+					++$out['skipped'];
 					continue;
 				}
 
 				foreach ( self::split_range( $start, $end ) as $piece ) {
-					$out['cidrs']++;
+					++$out['cidrs'];
 
 					$family = $piece['family'];
 					$prefix = $piece['prefix'];
@@ -799,13 +799,13 @@ class TFWP_Export {
 					// both endpoints are routable, so every emitted block gets
 					// checked too, not just the row.
 					if ( ! TFWP_IP::is_public( $piece['network'] ) || ! TFWP_IP::is_public( $piece['last'] ) ) {
-						$out['skipped']++;
+						++$out['skipped'];
 						continue;
 					}
 
 					$floor = ( 4 === $family ) ? $min_v4 : $min_v6;
 					if ( $prefix < $floor ) {
-						$out['skipped']++;
+						++$out['skipped'];
 						continue;
 					}
 
@@ -814,7 +814,7 @@ class TFWP_Export {
 
 					$verdict = call_user_func( $handler, $piece['cidr'], $score, $family );
 					if ( self::ACCEPTED !== $verdict ) {
-						$out['skipped']++;
+						++$out['skipped'];
 					}
 					if ( self::STOP === $verdict ) {
 						$keep_going = false;
@@ -875,12 +875,12 @@ class TFWP_Export {
 		$maximum = 260; // A 128-bit range needs at most 2*127 blocks; this only catches bugs.
 
 		while ( strcmp( $cursor, $end_bin ) <= 0 && $guard < $maximum ) {
-			$guard++;
+			++$guard;
 
 			$bits      = self::trailing_zero_bits( $cursor );
 			$block_end = self::set_low_bits( $cursor, $bits );
 			while ( $bits > 0 && strcmp( $block_end, $end_bin ) > 0 ) {
-				$bits--;
+				--$bits;
 				$block_end = self::set_low_bits( $cursor, $bits );
 			}
 
@@ -976,7 +976,7 @@ class TFWP_Export {
 				if ( $byte & ( 1 << $b ) ) {
 					break;
 				}
-				$bits++;
+				++$bits;
 			}
 			break;
 		}
@@ -1052,8 +1052,8 @@ class TFWP_Export {
 				return self::SKIPPED;
 			}
 			array_pop( $sel['buckets'][ $sel['worst'] ] );
-			$sel['count']--;
-			$sel['evicted']++;
+			--$sel['count'];
+			++$sel['evicted'];
 			if ( empty( $sel['buckets'][ $sel['worst'] ] ) ) {
 				unset( $sel['buckets'][ $sel['worst'] ] );
 				$sel['worst'] = empty( $sel['buckets'] ) ? PHP_INT_MAX : min( array_keys( $sel['buckets'] ) );
@@ -1064,7 +1064,7 @@ class TFWP_Export {
 			$sel['buckets'][ $score ] = array();
 		}
 		$sel['buckets'][ $score ][] = $cidr;
-		$sel['count']++;
+		++$sel['count'];
 		if ( $score < $sel['worst'] ) {
 			$sel['worst'] = $score;
 		}

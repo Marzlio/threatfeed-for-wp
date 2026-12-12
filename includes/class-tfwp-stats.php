@@ -94,6 +94,7 @@ class TFWP_Stats {
 
 			$suppress = $wpdb->suppress_errors( true );
 
+			// phpcs:disable WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- table name from $wpdb->prefix; identifiers cannot be placeholders before WordPress 6.2.
 			// phpcs:ignore WordPress.DB.DirectDatabaseQuery
 			$wpdb->query(
 				$wpdb->prepare(
@@ -104,6 +105,7 @@ class TFWP_Stats {
 					$action
 				)
 			);
+			// phpcs:enable WordPress.DB.PreparedSQL.InterpolatedNotPrepared
 
 			if ( TFWP_IP::is_valid( $ip ) && TFWP_IP::is_public( $ip ) ) {
 				// Held per actor, as bans are: the address for IPv4, the /64 for
@@ -112,6 +114,7 @@ class TFWP_Stats {
 				$now     = time();
 				$pending = ( in_array( $source, self::FEED_SOURCES, true ) && self::reporting_enabled() ) ? 1 : 0;
 
+				// phpcs:disable WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- table name from $wpdb->prefix; identifiers cannot be placeholders before WordPress 6.2.
 				// phpcs:ignore WordPress.DB.DirectDatabaseQuery
 				$wpdb->query(
 					$wpdb->prepare(
@@ -129,6 +132,7 @@ class TFWP_Stats {
 						$now
 					)
 				);
+				// phpcs:enable WordPress.DB.PreparedSQL.InterpolatedNotPrepared
 			}
 
 			$wpdb->suppress_errors( $suppress );
@@ -306,6 +310,7 @@ class TFWP_Stats {
 		}
 
 		$suppress = $wpdb->suppress_errors( true );
+		// phpcs:disable WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- table name from $wpdb->prefix; identifiers cannot be placeholders before WordPress 6.2.
 		// phpcs:ignore WordPress.DB.DirectDatabaseQuery
 		$rows = $wpdb->get_results(
 			$wpdb->prepare(
@@ -316,6 +321,7 @@ class TFWP_Stats {
 			),
 			ARRAY_A
 		);
+		// phpcs:enable WordPress.DB.PreparedSQL.InterpolatedNotPrepared
 		$wpdb->suppress_errors( $suppress );
 
 		return is_array( $rows ) ? $rows : array();
@@ -414,7 +420,7 @@ class TFWP_Stats {
 
 		try {
 			for ( $i = 0; $i < self::MAX_BATCHES; $i++ ) {
-				$batch = self::flush_one();
+				$batch           = self::flush_one();
 				$result['sent'] += $batch['sent'];
 				$result['hits'] += $batch['hits'];
 				if ( '' !== $batch['error'] ) {
@@ -471,6 +477,7 @@ class TFWP_Stats {
 
 		$batch_id = self::pending_batch_id();
 		if ( '' === $batch_id ) {
+			// phpcs:disable WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- table name from $wpdb->prefix; identifiers cannot be placeholders before WordPress 6.2.
 			// phpcs:ignore WordPress.DB.DirectDatabaseQuery
 			$claimed = $wpdb->query(
 				$wpdb->prepare(
@@ -479,6 +486,7 @@ class TFWP_Stats {
 					self::MAX_BATCH
 				)
 			);
+			// phpcs:enable WordPress.DB.PreparedSQL.InterpolatedNotPrepared
 			if ( ! $claimed ) {
 				return $out;
 			}
@@ -493,6 +501,7 @@ class TFWP_Stats {
 			);
 		}
 
+		// phpcs:disable WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- table name from $wpdb->prefix; identifiers cannot be placeholders before WordPress 6.2.
 		// phpcs:ignore WordPress.DB.DirectDatabaseQuery
 		$rows = $wpdb->get_results(
 			$wpdb->prepare(
@@ -502,6 +511,7 @@ class TFWP_Stats {
 			),
 			ARRAY_A
 		);
+		// phpcs:enable WordPress.DB.PreparedSQL.InterpolatedNotPrepared
 
 		if ( empty( $rows ) ) {
 			delete_option( self::PENDING_OPTION );
@@ -631,6 +641,7 @@ class TFWP_Stats {
 		$table        = TFWP_Install::table( 'block_ips' );
 		$placeholders = implode( ',', array_fill( 0, count( $ids ), '%d' ) );
 
+		// phpcs:disable WordPress.DB.PreparedSQLPlaceholders.UnfinishedPrepare -- table name from $wpdb->prefix and a generated list of %d placeholders; every value is prepared.
 		// phpcs:ignore WordPress.DB.DirectDatabaseQuery
 		$wpdb->query(
 			$wpdb->prepare(
@@ -638,6 +649,7 @@ class TFWP_Stats {
 				$ids
 			)
 		);
+		// phpcs:enable WordPress.DB.PreparedSQLPlaceholders.UnfinishedPrepare
 	}
 
 	/**
@@ -663,7 +675,7 @@ class TFWP_Stats {
 		try {
 			$random = bin2hex( random_bytes( 12 ) );
 		} catch ( Exception $e ) {
-			$random = md5( uniqid( (string) mt_rand(), true ) );
+			$random = md5( uniqid( (string) mt_rand(), true ) ); // phpcs:ignore WordPress.WP.AlternativeFunctions.rand_mt_rand -- last-resort fallback; wp_rand() is not loaded yet when the must-use loader runs.
 		}
 		return 'wpb-' . $random;
 	}

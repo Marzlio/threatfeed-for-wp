@@ -242,7 +242,7 @@ class TFWP_Jail_Path_Scan extends TFWP_Jail {
 	}
 
 	/**
-	 * An archive named like a site backup: site.zip, wordpress.tar.gz, db.rar.
+	 * An archive named like a site backup: site.zip, WordPress.tar.gz, db.rar.
 	 */
 	private function looks_like_backup_archive( $path ) {
 		$archive = false;

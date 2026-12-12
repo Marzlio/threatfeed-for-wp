@@ -149,7 +149,7 @@ class TFWP_Reporter {
 			time()
 		);
 
-		// phpcs:ignore WordPress.DB.DirectDatabaseQuery -- custom table.
+		// phpcs:ignore WordPress.DB.DirectDatabaseQuery, WordPress.DB.PreparedSQL.NotPrepared -- custom table; the statement was prepared above.
 		if ( false === $wpdb->query( $sql ) ) {
 			return false;
 		}
@@ -179,6 +179,7 @@ class TFWP_Reporter {
 		$table = TFWP_Install::table( 'report_queue' );
 		$limit = max( 1, min( 500, (int) $limit ) );
 
+		// phpcs:disable WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- table name from $wpdb->prefix; identifiers cannot be placeholders before WordPress 6.2.
 		// phpcs:ignore WordPress.DB.DirectDatabaseQuery -- custom table.
 		$rows = $wpdb->get_results(
 			$wpdb->prepare(
@@ -189,6 +190,7 @@ class TFWP_Reporter {
 			),
 			ARRAY_A
 		);
+		// phpcs:enable WordPress.DB.PreparedSQL.InterpolatedNotPrepared
 
 		return is_array( $rows ) ? $rows : array();
 	}
@@ -303,6 +305,7 @@ class TFWP_Reporter {
 		if ( ! empty( $ids ) ) {
 			$ids          = array_slice( $ids, 0, $limit );
 			$placeholders = implode( ',', array_fill( 0, count( $ids ), '%d' ) );
+			// phpcs:disable WordPress.DB.PreparedSQL.InterpolatedNotPrepared, WordPress.DB.PreparedSQLPlaceholders.UnfinishedPrepare -- table name from $wpdb->prefix and a generated list of %d placeholders; every value is prepared.
 			// phpcs:ignore WordPress.DB.DirectDatabaseQuery -- custom table.
 			$rows = $wpdb->get_results(
 				$wpdb->prepare(
@@ -313,8 +316,10 @@ class TFWP_Reporter {
 				),
 				ARRAY_A
 			);
+			// phpcs:enable WordPress.DB.PreparedSQL.InterpolatedNotPrepared, WordPress.DB.PreparedSQLPlaceholders.UnfinishedPrepare
 		} else {
 			// Oldest first, so a busy site cannot starve the reports it queued first.
+			// phpcs:disable WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- table name from $wpdb->prefix; identifiers cannot be placeholders before WordPress 6.2.
 			// phpcs:ignore WordPress.DB.DirectDatabaseQuery -- custom table.
 			$rows = $wpdb->get_results(
 				$wpdb->prepare(
@@ -325,6 +330,7 @@ class TFWP_Reporter {
 				),
 				ARRAY_A
 			);
+			// phpcs:enable WordPress.DB.PreparedSQL.InterpolatedNotPrepared
 		}
 
 		if ( empty( $rows ) ) {
@@ -567,7 +573,7 @@ class TFWP_Reporter {
 		try {
 			$random = bin2hex( random_bytes( 12 ) );
 		} catch ( Exception $e ) {
-			$random = md5( uniqid( (string) mt_rand(), true ) );
+			$random = md5( uniqid( (string) mt_rand(), true ) ); // phpcs:ignore WordPress.WP.AlternativeFunctions.rand_mt_rand -- last-resort fallback; wp_rand() is not loaded yet when the must-use loader runs.
 		}
 		return 'wp-' . $random;
 	}
@@ -606,10 +612,10 @@ class TFWP_Reporter {
 	 * @return array{subject:string,body:string}|null
 	 */
 	public static function compose_flush_alert( $host, $version, array $result, array $items, $response ) {
-		$host    = (string) $host;
-		$version = (string) $version;
-		$failed  = (int) ( $result['failed'] ?? 0 );
-		$error   = (string) ( $result['error'] ?? '' );
+		$host     = (string) $host;
+		$version  = (string) $version;
+		$failed   = (int) ( $result['failed'] ?? 0 );
+		$error    = (string) ( $result['error'] ?? '' );
 		$accepted = is_array( $response ) && isset( $response['accepted'] ) ? (int) $response['accepted'] : 0;
 		$rejected = is_array( $response ) && isset( $response['rejected'] ) ? (int) $response['rejected'] : (int) ( $result['rejected'] ?? 0 );
 
@@ -841,6 +847,7 @@ class TFWP_Reporter {
 		$table        = TFWP_Install::table( 'report_queue' );
 		$placeholders = implode( ',', array_fill( 0, count( $ids ), '%d' ) );
 
+		// phpcs:disable WordPress.DB.PreparedSQLPlaceholders.UnfinishedPrepare -- table name from $wpdb->prefix and a generated list of %d placeholders; every value is prepared.
 		// phpcs:ignore WordPress.DB.DirectDatabaseQuery -- custom table.
 		return (int) $wpdb->query(
 			$wpdb->prepare(
@@ -849,6 +856,7 @@ class TFWP_Reporter {
 				$ids
 			)
 		);
+		// phpcs:enable WordPress.DB.PreparedSQLPlaceholders.UnfinishedPrepare
 	}
 
 	/**
@@ -906,6 +914,7 @@ class TFWP_Reporter {
 		$table        = TFWP_Install::table( 'report_queue' );
 		$placeholders = implode( ',', array_fill( 0, count( $ids ), '%d' ) );
 
+		// phpcs:disable WordPress.DB.PreparedSQLPlaceholders.UnfinishedPrepare -- table name from $wpdb->prefix and a generated list of %d placeholders; every value is prepared.
 		// phpcs:ignore WordPress.DB.DirectDatabaseQuery -- custom table.
 		$wpdb->query(
 			$wpdb->prepare(
@@ -914,6 +923,7 @@ class TFWP_Reporter {
 				$ids
 			)
 		);
+		// phpcs:enable WordPress.DB.PreparedSQLPlaceholders.UnfinishedPrepare
 
 		// phpcs:ignore WordPress.DB.DirectDatabaseQuery -- custom table.
 		return (int) $wpdb->query(

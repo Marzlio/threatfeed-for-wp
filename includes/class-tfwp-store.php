@@ -82,7 +82,8 @@ class TFWP_Store {
 		$table = TFWP_Install::table( 'bans' );
 
 		$suppress = $wpdb->suppress_errors( true );
-		$row      = $wpdb->get_row(
+		// phpcs:disable WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- table name from $wpdb->prefix; identifiers cannot be placeholders before WordPress 6.2.
+		$row = $wpdb->get_row(
 			$wpdb->prepare(
 				"SELECT id, ip_text, jail, reason, strikes, created_at, expires_at
 				 FROM {$table}
@@ -93,6 +94,7 @@ class TFWP_Store {
 			),
 			ARRAY_A
 		); // phpcs:ignore WordPress.DB.DirectDatabaseQuery
+		// phpcs:enable WordPress.DB.PreparedSQL.InterpolatedNotPrepared
 		$wpdb->suppress_errors( $suppress );
 
 		return is_array( $row ) ? $row : null;
@@ -215,7 +217,7 @@ class TFWP_Store {
 
 		$result = $wpdb->query( $wpdb->prepare( $sql, $args ) ); // phpcs:ignore WordPress.DB
 
-		if ( false === $result || (int) $result !== count( $values ) ) {
+		if ( false === $result || count( $values ) !== (int) $result ) {
 			return false;
 		}
 

@@ -49,6 +49,31 @@ jobs:
             php "$test"
             echo "::endgroup::"
           done
+          # A constant cannot be undefined, so this case needs its own process.
+          php tests/test-country.php locked
+
+  standards:
+    name: WordPress coding standards
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: shivammathur/setup-php@v2
+        with:
+          php-version: "8.3"
+          coverage: none
+          tools: composer
+
+      # The ruleset is phpcs.xml.dist: WordPress-Extra plus a PHP 7.4+ and
+      # WordPress 5.8+ compatibility check.
+      - name: Install the standards
+        run: |
+          composer global config allow-plugins.dealerdirect/phpcodesniffer-composer-installer true
+          composer global require --no-progress wp-coding-standards/wpcs:^3 phpcompatibility/phpcompatibility-wp:^2
+          echo "$(composer global config bin-dir --absolute)" >> "$GITHUB_PATH"
+
+      - name: Check
+        run: phpcs -q
 
   version:
     name: Version numbers agree
@@ -66,3 +91,7 @@ jobs:
           test -n "$header"
           test "$header" = "$constant"
           test "$header" = "$loader"
+          # readme.txt is what WordPress tooling reads for the stable version.
+          stable=$(sed -n 's/^Stable tag: *//p' readme.txt | head -n1)
+          echo "stable=$stable"
+          test "$header" = "$stable"

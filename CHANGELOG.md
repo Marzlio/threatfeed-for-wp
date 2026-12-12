@@ -5,6 +5,32 @@ those notes are what a site shows under "View details" before it updates. Keep
 the entries short and written for a site owner: what changes for them, and what
 stays off until they switch it on.
 
+## 0.2.1
+
+### New
+
+- **Redesigned admin screens.** Threatfeed → Status is now six tabs: Overview, Firewall, Login security, Vulnerabilities, Activity and Diagnostics. The Overview says whether the site is protected and lists anything that needs fixing.
+- **Choose where the country rule gets the country.** Settings → Country rule now offers Threatfeed server, Cloudflare or your own web server, and shows whether each one is arriving on the current request. With Cloudflare or a web server GeoIP module the rule can cover every request, not only logins. `TFWP_COUNTRY_HEADER` still works and overrides the screen.
+- **Activity log filter.** Filter by outcome, search by address, path or reason, and page through up to 1,000 entries.
+- **Documentation inside wp-admin.** Threatfeed → Status → Documentation shows a guide per topic, including a full country rule guide with Cloudflare, nginx and Apache setup. Each tab and the Settings screen link to the guide that explains them, and the Plugins screen has Settings and Documentation links. The guides ship with the plugin, so they match the installed version and need no outbound access. The same files are in the `docs` folder.
+
+### Changed
+
+- The country rule, rate limit, allowlist and two-factor take-up are now shown on the Status tabs, not only in Settings.
+- Problems are listed on the Overview instead of as banners across the plugin's own screens. The dashboard and Plugins screen still show them as notices.
+- The "View details" popup on the Plugins screen now describes the plugin and shows formatted release notes.
+- Edge export collapses to one line when no target is in use.
+- The code now passes the WordPress coding standards (WordPress-Extra) and a PHP 7.4+ compatibility check, and both run on every change.
+- Added a WordPress-format `readme.txt`. The release zip no longer contains the test suite.
+
+### Fixed
+
+- A warning that reporting was stuck appeared when a jail had recorded hits but banned nobody. It now appears only when an address was actually banned and not reported.
+
+### After updating
+
+Nothing to do. Existing settings, including a `TFWP_COUNTRY_HEADER` constant, keep working as before.
+
 ## 0.2.0
 
 ### New

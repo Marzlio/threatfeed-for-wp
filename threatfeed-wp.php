@@ -3,11 +3,13 @@
  * Plugin Name: Threatfeed WP
  * Plugin URI:  https://github.com/Marzlio/threatfeed-for-wp
  * Description: Blocks traffic from addresses on your Threatfeed blocklist and reports attackers back, so a detection on one site protects the rest.
- * Version:     0.2.0
+ * Version:     0.2.1
  * Requires PHP: 7.4
  * Requires at least: 5.8
  * Author:      Threatfeed
  * License:     GPL-2.0-or-later
+ * License URI: https://www.gnu.org/licenses/gpl-2.0.html
+ * Text Domain: threatfeed-wp
  * Update URI:  https://github.com/Marzlio/threatfeed-for-wp
  */
 
@@ -15,7 +17,7 @@ if ( ! defined( 'ABSPATH' ) ) {
 	exit;
 }
 
-define( 'TFWP_VERSION', '0.2.0' );
+define( 'TFWP_VERSION', '0.2.1' );
 define( 'TFWP_FILE', __FILE__ );
 define( 'TFWP_DIR', plugin_dir_path( __FILE__ ) );
 define( 'TFWP_URL', plugin_dir_url( __FILE__ ) );
@@ -44,6 +46,7 @@ require_once TFWP_DIR . 'includes/jails/class-tfwp-jail-rate-limit.php';
 require_once TFWP_DIR . 'includes/class-tfwp-login.php';
 require_once TFWP_DIR . 'includes/class-tfwp-vulnerabilities.php';
 require_once TFWP_DIR . 'includes/class-tfwp-dashboard.php';
+require_once TFWP_DIR . 'includes/class-tfwp-docs.php';
 require_once TFWP_DIR . 'includes/class-tfwp-admin.php';
 require_once TFWP_DIR . 'includes/class-tfwp-updater.php';
 
@@ -86,7 +89,10 @@ add_action( TFWP_Export::CRON_HOOK, array( 'TFWP_Export', 'cron' ) );
 
 add_action( 'admin_menu', array( 'TFWP_Admin', 'menu' ) );
 add_action( 'admin_init', array( 'TFWP_Admin', 'init' ) );
+add_action( 'admin_enqueue_scripts', array( 'TFWP_Admin', 'assets' ) );
 add_action( 'admin_notices', array( 'TFWP_Admin', 'notices' ) );
+add_filter( 'plugin_action_links_' . plugin_basename( __FILE__ ), array( 'TFWP_Admin', 'action_links' ) );
+add_filter( 'plugin_row_meta', array( 'TFWP_Admin', 'row_meta' ), 10, 2 );
 add_action( 'admin_notices', array( 'TFWP_Admin', 'vulnerability_notice' ) );
 
 TFWP_Updater::boot();

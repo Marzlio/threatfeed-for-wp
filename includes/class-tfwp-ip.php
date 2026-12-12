@@ -28,7 +28,8 @@ class TFWP_IP {
 	 * The address the socket connected from.
 	 */
 	public static function remote_addr() {
-		$remote = isset( $_SERVER['REMOTE_ADDR'] ) ? trim( (string) $_SERVER['REMOTE_ADDR'] ) : '';
+		// Accepted only if it parses as an address, which is stricter than any text sanitiser.
+		$remote = isset( $_SERVER['REMOTE_ADDR'] ) ? trim( (string) wp_unslash( $_SERVER['REMOTE_ADDR'] ) ) : ''; // phpcs:ignore WordPress.Security.ValidatedSanitizedInput.InputNotSanitized
 		return self::is_valid( $remote ) ? $remote : '';
 	}
 
@@ -149,7 +150,7 @@ class TFWP_IP {
 			return $ip;
 		}
 
-		$packed = @inet_pton( $ip );
+		$packed = @inet_pton( $ip ); // phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged -- warns on input that is simply not an address; the result is checked.
 		if ( false === $packed || 16 !== strlen( $packed ) ) {
 			return $ip;
 		}
@@ -157,7 +158,7 @@ class TFWP_IP {
 			return $ip;
 		}
 
-		$v4 = @inet_ntop( substr( $packed, 12 ) );
+		$v4 = @inet_ntop( substr( $packed, 12 ) ); // phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged -- warns on input that is simply not an address; the result is checked.
 		return ( false === $v4 ) ? $ip : $v4;
 	}
 
@@ -168,7 +169,7 @@ class TFWP_IP {
 		if ( ! self::is_valid( $ip ) ) {
 			return false;
 		}
-		$packed = @inet_pton( $ip );
+		$packed = @inet_pton( $ip ); // phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged -- warns on input that is simply not an address; the result is checked.
 		return false !== $packed && 16 === strlen( $packed ) && 0 !== strncmp( $packed, self::V4_PREFIX, 12 );
 	}
 
@@ -206,7 +207,7 @@ class TFWP_IP {
 		if ( $prefix >= 128 ) {
 			return $ip;
 		}
-		$network = @inet_ntop( self::apply_mask( inet_pton( $ip ), $prefix, false ) );
+		$network = @inet_ntop( self::apply_mask( inet_pton( $ip ), $prefix, false ) ); // phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged -- warns on input that is simply not an address; the result is checked.
 		return ( false === $network ) ? $ip : $network;
 	}
 
@@ -233,7 +234,7 @@ class TFWP_IP {
 		if ( ! self::is_valid( $ip ) ) {
 			return false;
 		}
-		$packed = @inet_pton( $ip );
+		$packed = @inet_pton( $ip ); // phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged -- warns on input that is simply not an address; the result is checked.
 		if ( false === $packed ) {
 			return false;
 		}
@@ -255,7 +256,7 @@ class TFWP_IP {
 		if ( 0 === strncmp( $bin, self::V4_PREFIX, 12 ) ) {
 			$bin = substr( $bin, 12 );
 		}
-		$ip = @inet_ntop( $bin );
+		$ip = @inet_ntop( $bin ); // phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged -- warns on input that is simply not an address; the result is checked.
 		return ( false === $ip ) ? false : $ip;
 	}
 

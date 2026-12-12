@@ -52,11 +52,11 @@ class TFWP_Jail_XMLRPC_Abuse extends TFWP_Jail {
 				// Thirty weighted points in five minutes. An ordinary call is worth
 				// one, so a legitimate client (Jetpack, the mobile app) has plenty of
 				// room, while two multicall batches or a pingback flood trip it.
-				'threshold'        => 30,
-				'window'           => 300,
-				'ban_ttl'          => 3600,   // 1 hour
-				'ban_ttl_max'      => 604800, // 7 days
-				'weights'          => array(
+				'threshold'    => 30,
+				'window'       => 300,
+				'ban_ttl'      => 3600,   // 1 hour
+				'ban_ttl_max'  => 604800, // 7 days
+				'weights'      => array(
 					'system.multicall'                 => 15,
 					'pingback.ping'                    => 5,
 					'pingback.extensions.getPingbacks' => 5,
@@ -66,8 +66,8 @@ class TFWP_Jail_XMLRPC_Abuse extends TFWP_Jail {
 				),
 				// Calls in a single request before it is treated as a batch. Real
 				// clients do make small multicalls, so this is not set at two.
-				'batch_calls'      => 4,
-				'batch_weight'     => 15,
+				'batch_calls'  => 4,
+				'batch_weight' => 15,
 			)
 		);
 	}
@@ -85,7 +85,7 @@ class TFWP_Jail_XMLRPC_Abuse extends TFWP_Jail {
 	public function on_call( $method ) {
 		$method = is_string( $method ) ? substr( $method, 0, 60 ) : '';
 
-		$this->calls++;
+		++$this->calls;
 		$this->last     = $method;
 		$this->pending += $this->weight_for( $method );
 

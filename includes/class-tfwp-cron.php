@@ -131,7 +131,7 @@ class TFWP_Cron {
 			array(
 				'timeout'   => 0.01,
 				'blocking'  => false,
-				'sslverify' => (bool) apply_filters( 'https_local_ssl_verify', false ),
+				'sslverify' => (bool) apply_filters( 'https_local_ssl_verify', false ), // phpcs:ignore WordPress.NamingConventions.PrefixAllGlobals.NonPrefixedHooknameFound -- a WordPress core filter, applied the way core's own cron spawn does.
 				'body'      => array(
 					'action' => self::AJAX_ACTION,
 					'token'  => self::token(),
@@ -202,7 +202,7 @@ class TFWP_Cron {
 				wp_unschedule_event( $event['timestamp'], $event['hook'], $event['args'] );
 
 				try {
-					do_action_ref_array( $event['hook'], $event['args'] );
+					do_action_ref_array( $event['hook'], $event['args'] ); // phpcs:ignore WordPress.NamingConventions.PrefixAllGlobals.DynamicHooknameFound -- runs this plugin's own scheduled hooks, taken from the cron array.
 				} catch ( Throwable $e ) {
 					// One task failing must not stop the others, or strand the lock.
 					TFWP_Failsafe::log( 'rescue_error', array( 'reason' => $event['hook'] . ': ' . substr( $e->getMessage(), 0, 200 ) ) );

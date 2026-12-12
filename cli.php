@@ -346,10 +346,10 @@ class TFWP_CLI {
 	 * @param array $assoc_args
 	 */
 	public function status( $args, $assoc_args ) {
-		$sync   = TFWP_Sync::state();
-		$counts = TFWP_Jail_Manager::counts();
-		$report = TFWP_Reporter::state();
-		$kill   = TFWP_Failsafe::disabled_reason();
+		$sync      = TFWP_Sync::state();
+		$counts    = TFWP_Jail_Manager::counts();
+		$report    = TFWP_Reporter::state();
+		$kill      = TFWP_Failsafe::disabled_reason();
 		$heartbeat = TFWP_Heartbeat::state();
 
 		$rows = array(
@@ -597,9 +597,11 @@ class TFWP_CLI {
 		$bans  = TFWP_Jail_Manager::recent_bans( $limit );
 
 		if ( empty( $bans ) ) {
-			WP_CLI::log( TFWP_Settings::is_enforcing()
+			WP_CLI::log(
+				TFWP_Settings::is_enforcing()
 				? 'No bans recorded.'
-				: 'No bans recorded. In monitor mode jail trips never write a row; a manual ban still would.' );
+				: 'No bans recorded. In monitor mode jail trips never write a row; a manual ban still would.'
+			);
 			return;
 		}
 

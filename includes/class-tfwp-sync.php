@@ -262,7 +262,7 @@ class TFWP_Sync {
 		$min_v4 = (int) apply_filters( 'tfwp_import_min_prefix_v4', 8 );
 		$min_v6 = (int) apply_filters( 'tfwp_import_min_prefix_v6', 20 );
 
-		while ( false !== ( $line = fgets( $handle ) ) ) { // phpcs:ignore WordPress.WP.AlternativeFunctions
+		while ( false !== ( $line = fgets( $handle ) ) ) { // phpcs:ignore WordPress.WP.AlternativeFunctions, Generic.CodeAnalysis.AssignmentInCondition.FoundInWhileCondition -- the feed is streamed line by line; it is too large to hold in memory.
 			if ( $first ) {
 				$line  = preg_replace( '/^\xEF\xBB\xBF/', '', $line );
 				$first = false;
@@ -316,7 +316,8 @@ class TFWP_Sync {
 				// A big list on a slow database can outlast the lock. Renew it as we
 				// go, and stop if it has been lost: another run owns the staging
 				// table now, and carrying on would corrupt its import.
-				if ( '' !== $lock && 0 === ( ++$batches % 50 ) && ! TFWP_Lock::extend( 'sync', $lock, self::LOCK_TTL ) ) {
+				++$batches;
+				if ( '' !== $lock && 0 === ( $batches % 50 ) && ! TFWP_Lock::extend( 'sync', $lock, self::LOCK_TTL ) ) {
 					fclose( $handle ); // phpcs:ignore WordPress.WP.AlternativeFunctions
 					return new WP_Error( 'tfwp_lock_lost', 'The sync lock was lost mid-import, so the import was abandoned.' );
 				}

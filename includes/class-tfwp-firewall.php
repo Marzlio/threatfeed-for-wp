@@ -225,7 +225,7 @@ class TFWP_Firewall {
 	 * @return bool
 	 */
 	public static function is_high_value() {
-		$method = isset( $_SERVER['REQUEST_METHOD'] ) ? strtoupper( (string) $_SERVER['REQUEST_METHOD'] ) : 'GET';
+		$method = isset( $_SERVER['REQUEST_METHOD'] ) ? strtoupper( sanitize_key( wp_unslash( $_SERVER['REQUEST_METHOD'] ) ) ) : 'GET';
 		$path   = self::request_path();
 		$writes = array( 'POST', 'PUT', 'PATCH', 'DELETE' );
 

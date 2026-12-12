@@ -312,7 +312,8 @@ abstract class TFWP_Jail {
 		// Bounded loop rather than pow(): eight doublings is far past the cap
 		// already, and an integer overflow here would produce a ban that expires
 		// in the past.
-		for ( $i = 0; $i < min( $prior, 8 ); $i++ ) {
+		$rounds = min( $prior, 8 );
+		for ( $i = 0; $i < $rounds; $i++ ) {
 			$ttl *= $factor;
 			if ( $ttl >= $max ) {
 				break;
@@ -417,7 +418,7 @@ abstract class TFWP_Jail {
 	}
 
 	protected function request_method() {
-		$method = isset( $_SERVER['REQUEST_METHOD'] ) ? strtoupper( (string) $_SERVER['REQUEST_METHOD'] ) : '';
+		$method = isset( $_SERVER['REQUEST_METHOD'] ) ? strtoupper( sanitize_key( wp_unslash( $_SERVER['REQUEST_METHOD'] ) ) ) : '';
 		return preg_match( '/^[A-Z]{3,10}$/', $method ) ? $method : '';
 	}
 }

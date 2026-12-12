@@ -1,0 +1,42 @@
+# Admin screens
+
+**Threatfeed → Status** is seven tabs under one header that always shows the mode
+(Enforcing, Monitor mode or Switched off):
+
+- **Overview.** Whether the site is protected, anything that needs fixing, the
+  block totals and 30-day chart, the most persistent addresses, and six
+  at-a-glance answers that link to the detail.
+- **Firewall.** Mode and blocklist state, the country rule, rate limit and
+  allowlist as they stand, *Update blocklist now*, an address tester that
+  answers "would this visitor be blocked, and why", a manual block, and the
+  banned addresses with an unban button.
+- **Login security.** Two-factor take-up, the login form options, and per-jail
+  activity for the last 24 hours.
+- **Vulnerabilities.** Findings with severity and the version that fixes each.
+- **Activity.** The decision log, with a filter, a search and paging.
+- **Diagnostics.** Sync timings, the report queue, the heartbeat, plugin
+  updates and edge export. *Sync now* starts the sync in the background and
+  returns at once (reload to see the result); *Accept smaller feed* appears when
+  a sync was refused for being less than half the stored size; *Export (dry
+  run)* gives counts and a preview, writing nothing.
+- **Documentation.** These guides, read from the plugin's own folder. They
+  match the installed version and nothing is fetched from outside the site.
+
+The header of every tab and of the Settings screen has a *Guide* link to the
+page that explains it, and the plugin's row on the Plugins screen has
+*Settings* and *Documentation* links.
+
+Problems that used to appear as banners on these screens are now listed on the
+Overview; the dashboard and the Plugins screen still show them as notices.
+
+**Threatfeed → Settings** has the monitor/enforce toggle, the confidence floor,
+the sync interval, lookup and reporting switches with their cache TTLs, the
+allowlist editor, the block message, the login options, the country rule and
+where it takes the country from, per-jail thresholds and windows, and the
+export configuration. Every field is listed in the
+[configuration reference](configuration.md#the-settings-screen).
+
+Both screens are `manage_options` only, every write checks the capability and a
+nonce, and logged-in administrators are never blocked or jailed regardless of
+what any list says. The decision log records the path of a request, never its
+query string.

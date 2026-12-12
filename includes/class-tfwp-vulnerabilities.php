@@ -301,7 +301,10 @@ class TFWP_Vulnerabilities {
 
 		$inventory = self::inventory();
 		$installed = array( 'core|wordpress' => (string) $inventory['core'] );
-		foreach ( array( 'plugin' => 'plugins', 'theme' => 'themes' ) as $kind => $key ) {
+		foreach ( array(
+			'plugin' => 'plugins',
+			'theme'  => 'themes',
+		) as $kind => $key ) {
 			foreach ( $inventory[ $key ] as $item ) {
 				$installed[ $kind . '|' . $item['slug'] ] = (string) $item['version'];
 			}

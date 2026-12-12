@@ -120,6 +120,7 @@ class TFWP_Jail_Rate_Limit extends TFWP_Jail {
 
 		$suppress = $wpdb->suppress_errors( true );
 
+		// phpcs:disable WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- table name from $wpdb->prefix; identifiers cannot be placeholders before WordPress 6.2.
 		// phpcs:ignore WordPress.DB.DirectDatabaseQuery
 		$wpdb->query(
 			$wpdb->prepare(
@@ -129,6 +130,7 @@ class TFWP_Jail_Rate_Limit extends TFWP_Jail {
 				$bucket
 			)
 		);
+		// phpcs:enable WordPress.DB.PreparedSQL.InterpolatedNotPrepared
 
 		// phpcs:ignore WordPress.DB.DirectDatabaseQuery
 		$total = (int) $wpdb->get_var(
@@ -142,7 +144,7 @@ class TFWP_Jail_Rate_Limit extends TFWP_Jail {
 		// The table only ever needs the last few minutes. Tidied by roughly one
 		// request in two hundred, so no request in particular pays for it and
 		// it does not depend on cron running.
-		if ( 0 === mt_rand( 0, 199 ) ) {
+		if ( 0 === mt_rand( 0, 199 ) ) { // phpcs:ignore WordPress.WP.AlternativeFunctions.rand_mt_rand -- sampling for cleanup, not security; wp_rand() is not loaded this early.
 			// phpcs:ignore WordPress.DB.DirectDatabaseQuery
 			$wpdb->query( $wpdb->prepare( "DELETE FROM {$table} WHERE bucket < %d LIMIT 5000", $bucket - 360 ) ); // phpcs:ignore WordPress.DB.PreparedSQL
 		}

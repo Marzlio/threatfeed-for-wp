@@ -1,0 +1,197 @@
+# Country rule
+
+"Nobody in this business logs in from outside the country" is a rule many
+small sites can honestly state, and it removes most credential stuffing at a
+stroke. The country rule turns away requests from the countries you list.
+
+It is off until you list at least one country.
+
+## What you set
+
+Under **Threatfeed → Settings → Country rule**:
+
+1. **Turn away these countries.** Two-letter codes separated by commas, for
+   example `CN, RU, KP`. Leave it empty to switch the rule off.
+2. **Where the country comes from.** One of three sources, described below.
+3. **Applies to.** The login paths only (logins, XML-RPC and REST writes), or
+   every request.
+
+The current state is shown on **Threatfeed → Status → Firewall**, under Rules.
+
+## Where the country comes from
+
+The plugin carries no geolocation database of its own. It learns a visitor's
+country from one of three places, and which one you can use depends on how the
+site is hosted.
+
+| Source | Covers | Use it when | Setup |
+|---|---|---|---|
+| Threatfeed server | Logins, XML-RPC and REST writes | Any site. This is the default. | None |
+| Cloudflare | Every request | The site is proxied through Cloudflare | Choose it on the Settings screen |
+| My web server | Every request | You run nginx or Apache and can add a GeoIP module | Module, database and one line of web server configuration |
+
+Each option on the Settings screen shows **Seen on this request** with the
+country it found, or **Not seen on this request**. That tells you, before you
+save, whether the source is actually arriving. If you choose a source that is
+not arriving, the save goes through with a warning.
+
+### Threatfeed server
+
+A login, an XML-RPC call or a REST write is already checked against the
+Threatfeed server, and the answer says which country the address is in. That
+costs nothing extra and needs no setup.
+
+The limit is that ordinary page views are never looked up, so their country is
+never known. With this source, setting *Applies to* to every request still only
+acts on the login paths, and the screen warns you of that.
+
+### Cloudflare
+
+Cloudflare adds a `CF-IPCountry` header to every request it passes to your
+site, on every plan. Cloudflare does not block anyone here: it only states the
+country, and the plugin compares it with your list.
+
+1. In the Cloudflare dashboard, confirm the site is proxied (orange cloud) and
+   that **IP Geolocation** is on. It is on by default.
+2. Make sure the plugin sees real visitor addresses, not Cloudflare's. See the
+   [Cloudflare example](proxies.md#worked-example-behind-cloudflare).
+3. On the Settings screen, choose **Cloudflare**. It should read *Seen on this
+   request* with your own country.
+4. Restrict the origin server to Cloudflare. Allow ports 80 and 443 only from
+   [Cloudflare's address ranges](https://www.cloudflare.com/ips/) on the host
+   firewall. See [Why the origin must be closed](#why-the-origin-must-be-closed).
+
+### My web server
+
+A GeoIP module in the web server looks up each visitor's country and hands it
+to PHP. This needs access to the web server's configuration, so it suits a
+server you run, not shared hosting.
+
+**nginx**, with the GeoIP2 module (`ngx_http_geoip2_module`; the
+`libnginx-mod-http-geoip2` package on Debian and Ubuntu) and a country database
+on the host:
+
+```nginx
+# In the http block.
+geoip2 /etc/nginx/geoip/GeoLite2-Country.mmdb {
+    $tf_country country iso_code;
+}
+```
+
+```nginx
+# In the location that passes PHP to FastCGI, with the other fastcgi_param lines.
+fastcgi_param TF_COUNTRY $tf_country;
+```
+
+If nginx is a reverse proxy in front of another web server, send a header
+instead. `proxy_set_header` replaces anything the visitor sent under that name:
+
+```nginx
+proxy_set_header X-Country-Code $tf_country;
+```
+
+**Apache**, with `mod_maxminddb`:
+
+```apache
+MaxMindDBEnable On
+MaxMindDBFile COUNTRY_DB /etc/apache2/geoip/GeoLite2-Country.mmdb
+MaxMindDBEnv TF_COUNTRY COUNTRY_DB/country/iso_code
+```
+
+Then on the Settings screen choose **My web server** and enter the name you
+used: `TF_COUNTRY` for the server variable, or `X-Country-Code` for the header.
+`TF_COUNTRY` is the default.
+
+Two things to keep in mind:
+
+- **Prefer a server variable to a header.** A visitor cannot set a FastCGI
+  parameter or an Apache environment variable. A header is safe only if the web
+  server overwrites it on every request.
+- **Keep the database current.** Addresses change country more often than you
+  would expect. Refresh the file at least monthly.
+
+The country database is yours to obtain. MaxMind's free GeoLite2 Country file
+is a common choice; read its licence before you use it.
+
+### Setting it in wp-config.php instead
+
+`TFWP_COUNTRY_HEADER` names the header or server variable directly:
+
+```php
+define( 'TFWP_COUNTRY_HEADER', 'CF-IPCountry' );
+```
+
+When it is defined it decides the source, and the choice on the Settings
+screen is shown but cannot be changed. Use it when you want the source fixed in
+a file that the database cannot override.
+
+## Checking that it works
+
+1. Open **Threatfeed → Settings**. The source you chose should read *Seen on
+   this request* with your own country code.
+2. Try to add your own country to the list and save. It is refused, and the
+   message names the country. That proves the country is arriving and being
+   read.
+3. Test an address from a listed country under **Status → Firewall → Test an
+   address**. For Cloudflare and web server sources the tester can only judge
+   the country of the address making the current request, so the real proof is
+   the activity log: blocked requests show `Country rule: XX` as the reason.
+4. Run in [monitor mode](getting-started.md) first if you are unsure. The log
+   then shows `would-block` entries for the rule without turning anyone away.
+
+## What the rule will not do
+
+- **It never blocks you.** The country you are connecting from is removed from
+  the list when you save, with a message saying so.
+- **It never blocks an unknown country.** If the country of an address cannot
+  be worked out, the request is let through.
+- **It never blocks the allowlist or signed-in administrators.**
+- **It does not report anyone.** A country block is counted on this site and is
+  not sent to Threatfeed as an attack: where someone lives is not evidence of
+  one.
+
+## Why the origin must be closed
+
+With Cloudflare or a header from your web server, the plugin believes the
+country as stated. That is safe only if every request really comes through the
+front end that sets it.
+
+If the origin server can be reached directly, a visitor can skip Cloudflare,
+send `CF-IPCountry: ZA` by hand, and step round the rule. They cannot use this
+to get anyone else blocked: the worst outcome is that the rule does not apply
+to them.
+
+Closing the origin to everything but Cloudflare's address ranges removes the
+problem. A server variable set by nginx or Apache does not have it at all.
+
+## Choosing countries
+
+- Start with the login paths. Blocking a country from logging in affects almost
+  no legitimate visitor on most sites. Blocking it from reading the site turns
+  away customers, search engines hosted there, and services you may depend on.
+- Before listing a country for the whole site, check where your payment
+  provider, uptime monitor and any other callbacks come from, and put them on
+  the allowlist.
+- Country data is not exact. Addresses used by VPNs, mobile networks and cloud
+  providers are often registered in a different country from the person using
+  them.
+
+## Troubleshooting
+
+**The rule is on but nothing is blocked.** Look at Status → Firewall. If it
+says the request carried no country, the source is not arriving: the site is
+not proxied through Cloudflare, the web server is not setting the variable, or
+the name on the Settings screen does not match the one in the web server
+configuration.
+
+**It works on the login page but not elsewhere.** The source is the Threatfeed
+server, which only knows the country on the login paths. Choose Cloudflare or
+your web server.
+
+**The source cannot be changed.** `TFWP_COUNTRY_HEADER` is defined in
+`wp-config.php`. Remove it to choose on the screen.
+
+**Every visitor has the same country.** The plugin is seeing the proxy's
+address, or the web server is looking up the proxy's address. Fix the
+[trusted-proxy settings](proxies.md), and in nginx make sure the real-IP module
+runs before the GeoIP lookup.

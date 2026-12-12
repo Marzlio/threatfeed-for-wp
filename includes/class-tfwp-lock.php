@@ -171,7 +171,7 @@ class TFWP_Lock {
 		try {
 			return bin2hex( random_bytes( 8 ) );
 		} catch ( Exception $e ) {
-			return md5( uniqid( (string) mt_rand(), true ) );
+			return md5( uniqid( (string) mt_rand(), true ) ); // phpcs:ignore WordPress.WP.AlternativeFunctions.rand_mt_rand -- last-resort fallback; wp_rand() is not loaded yet when the must-use loader runs.
 		}
 	}
 }

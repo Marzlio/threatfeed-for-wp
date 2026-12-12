@@ -6,7 +6,7 @@
  * wp-config.php (above the "That's all, stop editing!" line). Secrets live in
  * wp-config.php on purpose so a database compromise cannot retarget the plugin.
  *
- * Full docs: README.md → "wp-config.php constants"
+ * Full reference: docs/configuration.md, or Threatfeed → Status → Documentation.
  *
  * Do not require this file — it is a sample only.
  */
@@ -54,6 +54,8 @@ define( 'TFWP_API_KEY', 'your-client-api-key' );             // never a staff to
 // --- Country rule (optional) ---
 // Where your CDN or web server states the visitor's country. Only name a header
 // your front end sets on every request; it is believed as stated.
+// Optional: the same choice is on Threatfeed -> Settings -> Country rule. Set it
+// here only to fix it where the database cannot change it.
 // define( 'TFWP_COUNTRY_HEADER', 'CF-IPCountry' );
 
 // --- Login hardening (optional) ---

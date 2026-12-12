@@ -44,6 +44,8 @@ jobs:
             --exclude='.gitignore' \
             --exclude='.devtest' \
             --exclude='scripts' \
+            --exclude='tests' \
+            --exclude='phpcs.xml.dist' \
             -cf - . | tar -C "$STAGE/threatfeed-wp" -xf -
           mkdir -p dist
           (cd "$STAGE" && zip -r "$GITHUB_WORKSPACE/dist/threatfeed-wp.zip" threatfeed-wp)

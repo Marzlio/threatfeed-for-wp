@@ -18,28 +18,30 @@ class TFWP_Settings {
 	const OPTION = 'tfwp_settings';
 
 	const DEFAULTS = array(
-		'mode'                 => 'monitor',
-		'min_confidence'       => 90,
-		'sync_interval'        => 'tfwp_hourly',
-		'lookup_enabled'       => 1,
-		'lookup_ttl_listed'    => 43200, // 12 hours
-		'lookup_ttl_clean'     => 7200,  // 2 hours
-		'report_enabled'       => 1,
-		'report_blocks'        => 1,
-		'summary_email'        => 0,
-		'summary_recipients'   => '',
-		'log_max_rows'         => 5000,
-		'event_retention_days' => 7,
-		'blocked_countries'    => array(),
-		'country_scope'        => 'login',
-		'login_plain_errors'   => 1,
+		'mode'                  => 'monitor',
+		'min_confidence'        => 90,
+		'sync_interval'         => 'tfwp_hourly',
+		'lookup_enabled'        => 1,
+		'lookup_ttl_listed'     => 43200, // 12 hours
+		'lookup_ttl_clean'      => 7200,  // 2 hours
+		'report_enabled'        => 1,
+		'report_blocks'         => 1,
+		'summary_email'         => 0,
+		'summary_recipients'    => '',
+		'log_max_rows'          => 5000,
+		'event_retention_days'  => 7,
+		'blocked_countries'     => array(),
+		'country_scope'         => 'login',
+		'country_source'        => 'threatfeed',
+		'country_header'        => 'TF_COUNTRY',
+		'login_plain_errors'    => 1,
 		'login_attempts_notice' => 1,
-		'login_challenge'      => 0,
-		'vuln_check'           => 1,
-		'vuln_email'           => 0,
-		'allowlist'            => array(),
-		'block_message'        => 'Access denied.',
-		'jails'                => array(),
+		'login_challenge'       => 0,
+		'vuln_check'            => 1,
+		'vuln_email'            => 0,
+		'allowlist'             => array(),
+		'block_message'         => 'Access denied.',
+		'jails'                 => array(),
 	);
 
 	/** @var array|null */

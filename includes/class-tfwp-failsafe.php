@@ -384,7 +384,7 @@ class TFWP_Failsafe {
 		$suppress = $wpdb->suppress_errors( true );
 		// The id below which everything is surplus: the ($max)th newest row.
 		// phpcs:ignore WordPress.DB.DirectDatabaseQuery
-		$floor = $wpdb->get_var(
+		$floor   = $wpdb->get_var(
 			$wpdb->prepare( "SELECT id FROM {$table} ORDER BY id DESC LIMIT 1 OFFSET %d", $max ) // phpcs:ignore WordPress.DB.PreparedSQL
 		);
 		$removed = 0;

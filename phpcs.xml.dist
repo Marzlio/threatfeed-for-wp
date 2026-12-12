@@ -1,0 +1,48 @@
+<?xml version="1.0"?>
+<ruleset name="Threatfeed WP">
+	<description>WordPress coding standards for the Threatfeed WP plugin.</description>
+
+	<file>.</file>
+	<exclude-pattern>/tests/*</exclude-pattern>
+	<exclude-pattern>/scripts/*</exclude-pattern>
+	<exclude-pattern>/.devtest/*</exclude-pattern>
+	<exclude-pattern>/vendor/*</exclude-pattern>
+	<!-- A template the owner copies from, not code that runs. -->
+	<exclude-pattern>/wp-config.sample.php</exclude-pattern>
+
+	<arg name="extensions" value="php"/>
+	<arg name="basepath" value="."/>
+	<arg value="sp"/>
+
+	<!-- The oldest versions the plugin header promises to run on. -->
+	<config name="minimum_wp_version" value="5.8"/>
+	<config name="testVersion" value="7.4-"/>
+
+	<rule ref="WordPress-Extra">
+		<!-- Class files are named class-tfwp-*.php; the jails directory and cli.php follow the plugin's own layout. -->
+		<exclude name="WordPress.Files.FileName"/>
+		<!-- Working copies on Windows are checked out with CRLF; the repository stores LF. -->
+		<exclude name="Generic.Files.LineEndings"/>
+		<!-- $default, $class and $new read naturally as parameter names, and the plugin never calls with named arguments. -->
+		<exclude name="Universal.NamingConventions.NoReservedKeywordParameterNames"/>
+	</rule>
+
+	<rule ref="PHPCompatibilityWP"/>
+
+	<rule ref="WordPress.WP.I18n">
+		<properties>
+			<property name="text_domain" type="array">
+				<element value="threatfeed-wp"/>
+			</property>
+		</properties>
+	</rule>
+
+	<rule ref="WordPress.NamingConventions.PrefixAllGlobals">
+		<properties>
+			<property name="prefixes" type="array">
+				<element value="tfwp"/>
+				<element value="TFWP"/>
+			</property>
+		</properties>
+	</rule>
+</ruleset>

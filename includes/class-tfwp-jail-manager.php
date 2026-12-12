@@ -160,7 +160,7 @@ class TFWP_Jail_Manager {
 			time()
 		);
 
-		// phpcs:ignore WordPress.DB.DirectDatabaseQuery -- custom table.
+		// phpcs:ignore WordPress.DB.DirectDatabaseQuery, WordPress.DB.PreparedSQL.NotPrepared -- custom table; the statement was prepared above.
 		return false !== $wpdb->query( $sql );
 	}
 
@@ -228,7 +228,7 @@ class TFWP_Jail_Manager {
 			);
 		}
 
-		// phpcs:ignore WordPress.DB.DirectDatabaseQuery -- custom table.
+		// phpcs:ignore WordPress.DB.DirectDatabaseQuery, WordPress.DB.PreparedSQL.NotPrepared -- custom table; the statement was prepared above.
 		return (int) $wpdb->query( $sql );
 	}
 
@@ -334,7 +334,7 @@ class TFWP_Jail_Manager {
 		// trip at once and still reflects history from a row that has since been
 		// pruned. The expiry only ever moves outwards, so a concurrent shorter ban
 		// cannot cut a longer one short.
-		// phpcs:ignore WordPress.DB.DirectDatabaseQuery -- custom table.
+		// phpcs:ignore WordPress.DB.DirectDatabaseQuery, WordPress.DB.PreparedSQL.NotPrepared -- custom table; the statement was prepared above.
 		if ( false === $wpdb->query( $sql ) ) {
 			return null;
 		}
@@ -495,6 +495,7 @@ class TFWP_Jail_Manager {
 		$limit = max( 1, min( 500, (int) $limit ) );
 		$table = self::table( 'bans' );
 
+		// phpcs:disable WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- table name from $wpdb->prefix; identifiers cannot be placeholders before WordPress 6.2.
 		// phpcs:ignore WordPress.DB.DirectDatabaseQuery -- custom table.
 		$rows = $wpdb->get_results(
 			$wpdb->prepare(
@@ -505,6 +506,7 @@ class TFWP_Jail_Manager {
 			),
 			ARRAY_A
 		);
+		// phpcs:enable WordPress.DB.PreparedSQL.InterpolatedNotPrepared
 
 		$now = time();
 		$out = array();
@@ -529,6 +531,7 @@ class TFWP_Jail_Manager {
 		$table = self::table( 'events' );
 
 		if ( '' !== (string) $jail ) {
+			// phpcs:disable WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- table name from $wpdb->prefix; identifiers cannot be placeholders before WordPress 6.2.
 			$sql = $wpdb->prepare(
 				// phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- table name.
 				"SELECT id, ip_text, jail, weight, context, created_at
@@ -536,16 +539,19 @@ class TFWP_Jail_Manager {
 				substr( (string) $jail, 0, 32 ),
 				$limit
 			);
+			// phpcs:enable WordPress.DB.PreparedSQL.InterpolatedNotPrepared
 		} else {
+			// phpcs:disable WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- table name from $wpdb->prefix; identifiers cannot be placeholders before WordPress 6.2.
 			$sql = $wpdb->prepare(
 				// phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- table name.
 				"SELECT id, ip_text, jail, weight, context, created_at
 				 FROM {$table} ORDER BY id DESC LIMIT %d",
 				$limit
 			);
+			// phpcs:enable WordPress.DB.PreparedSQL.InterpolatedNotPrepared
 		}
 
-		// phpcs:ignore WordPress.DB.DirectDatabaseQuery -- custom table.
+		// phpcs:ignore WordPress.DB.DirectDatabaseQuery, WordPress.DB.PreparedSQL.NotPrepared -- custom table; the statement was prepared above.
 		$rows = $wpdb->get_results( $sql, ARRAY_A );
 
 		return is_array( $rows ) ? $rows : array();
@@ -582,6 +588,7 @@ class TFWP_Jail_Manager {
 			);
 		}
 
+		// phpcs:disable WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- table name from $wpdb->prefix; identifiers cannot be placeholders before WordPress 6.2.
 		// phpcs:ignore WordPress.DB.DirectDatabaseQuery -- custom table.
 		$rows = $wpdb->get_results(
 			$wpdb->prepare(
@@ -593,6 +600,7 @@ class TFWP_Jail_Manager {
 			),
 			ARRAY_A
 		);
+		// phpcs:enable WordPress.DB.PreparedSQL.InterpolatedNotPrepared
 
 		foreach ( (array) $rows as $row ) {
 			$name = (string) $row['jail'];

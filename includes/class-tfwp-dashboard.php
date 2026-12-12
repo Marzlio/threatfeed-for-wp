@@ -97,65 +97,68 @@ class TFWP_Dashboard {
 		$verb   = self::verb( $s['enforcing'] );
 		$series = TFWP_Stats::series( 30 );
 
-		echo '<h2>Protection summary</h2>';
-
-		if ( ! $s['enforcing'] && ! $s['disabled'] ) {
-			echo '<p class="description">Monitor mode: these requests were recognised and let through. Switch to Enforce in Settings to turn them away.</p>';
-		}
-
-		echo '<div style="display:flex;flex-wrap:wrap;gap:12px;margin:12px 0 16px">';
+		echo '<div class="tfwp-tiles">';
 		self::tile( $verb . ' today', number_format_i18n( $s['today'] ) );
 		self::tile( $verb . ', last 7 days', number_format_i18n( $s['week'] ), self::change_note( $s['week'], $s['previous_week'] ) );
 		self::tile( $verb . ', last 30 days', number_format_i18n( $s['month'] ) );
-		self::tile( 'Attacking addresses, last 7 days', number_format_i18n( $s['addresses_week'] ) );
+		self::tile( 'Attacking addresses, 7 days', number_format_i18n( $s['addresses_week'] ) );
 		self::tile( 'Bans in force', number_format_i18n( $s['bans_active'] ), number_format_i18n( $s['bans_24h'] ) . ' new in 24 hours' );
-		self::tile( 'Addresses on the list', number_format_i18n( $s['list_size'] ) );
+		self::tile( 'On the blocklist', number_format_i18n( $s['list_size'] ) );
 		echo '</div>';
 
 		self::chart( $series, $verb );
 
-		if ( ! empty( $s['by_source'] ) ) {
-			echo '<h3>Why, last 30 days</h3>';
-			echo '<table class="widefat striped" style="max-width:520px"><tbody>';
-			arsort( $s['by_source'] );
-			foreach ( $s['by_source'] as $source => $hits ) {
-				printf(
-					'<tr><td>%s</td><td style="text-align:right">%s</td></tr>',
-					esc_html( isset( self::SOURCE_LABELS[ $source ] ) ? self::SOURCE_LABELS[ $source ] : $source ),
-					esc_html( number_format_i18n( (int) $hits ) )
-				);
-			}
-			echo '</tbody></table>';
-		}
-
 		$top = TFWP_Stats::top_ips( 10, time() - 7 * DAY_IN_SECONDS );
-		if ( ! empty( $top ) ) {
-			echo '<h3>Most persistent addresses, last 7 days</h3>';
-			echo '<table class="widefat striped" style="max-width:820px"><thead><tr><th>Address</th><th style="text-align:right">Requests</th><th>Why</th><th>First seen</th><th>Last seen</th></tr></thead><tbody>';
-			foreach ( $top as $row ) {
-				$source = (string) $row['source'];
-				printf(
-					'<tr><td><code>%s</code></td><td style="text-align:right">%s</td><td>%s</td><td>%s</td><td>%s</td></tr>',
-					esc_html( (string) $row['ip_text'] ),
-					esc_html( number_format_i18n( (int) $row['hits'] ) ),
-					esc_html( isset( self::SOURCE_LABELS[ $source ] ) ? self::SOURCE_LABELS[ $source ] : $source ),
-					esc_html( self::date( (int) $row['first_seen'] ) ),
-					esc_html( self::date( (int) $row['last_seen'] ) )
-				);
-			}
-			echo '</tbody></table>';
-			echo '<p class="description">Request totals are since each address was first seen. An IPv6 entry is the /64 network, counted as one attacker.</p>';
-		}
+		if ( ! empty( $s['by_source'] ) || ! empty( $top ) ) {
+			echo '<div class="tfwp-grid">';
 
-		self::upstream_line();
+			echo '<section class="tfwp-card is-flush"><header><h2>Most persistent addresses</h2><span class="tfwp-card-note">Last 7 days</span></header><div class="tfwp-card-body">';
+			if ( empty( $top ) ) {
+				echo '<div class="tfwp-empty">No address has come back yet.</div>';
+			} else {
+				echo '<table class="tfwp-table"><thead><tr><th>Address</th><th class="is-num">Requests</th><th>Why</th><th>Last seen</th></tr></thead><tbody>';
+				foreach ( $top as $row ) {
+					$source = (string) $row['source'];
+					printf(
+						'<tr><td><code>%s</code></td><td class="is-num">%s</td><td>%s</td><td><span title="%s">%s</span></td></tr>',
+						esc_html( (string) $row['ip_text'] ),
+						esc_html( number_format_i18n( (int) $row['hits'] ) ),
+						esc_html( isset( self::SOURCE_LABELS[ $source ] ) ? self::SOURCE_LABELS[ $source ] : $source ),
+						esc_attr( 'First seen ' . self::date( (int) $row['first_seen'] ) ),
+						esc_html( self::date( (int) $row['last_seen'] ) )
+					);
+				}
+				echo '</tbody></table>';
+			}
+			echo '</div><div class="tfwp-card-foot">Request totals are since each address was first seen. An IPv6 entry is the /64 network, counted as one attacker.</div></section>';
+
+			echo '<section class="tfwp-card is-flush"><header><h2>Why requests were stopped</h2><span class="tfwp-card-note">Last 30 days</span></header><div class="tfwp-card-body">';
+			if ( empty( $s['by_source'] ) ) {
+				echo '<div class="tfwp-empty">Nothing yet.</div>';
+			} else {
+				echo '<table class="tfwp-table"><tbody>';
+				arsort( $s['by_source'] );
+				foreach ( $s['by_source'] as $source => $hits ) {
+					printf(
+						'<tr><td>%s</td><td class="is-num">%s</td></tr>',
+						esc_html( isset( self::SOURCE_LABELS[ $source ] ) ? self::SOURCE_LABELS[ $source ] : $source ),
+						esc_html( number_format_i18n( (int) $hits ) )
+					);
+				}
+				echo '</tbody></table>';
+			}
+			echo '</div></section>';
+
+			echo '</div>';
+		}
 	}
 
 	private static function tile( $label, $value, $note = '' ) {
-		echo '<div style="background:#fff;border:1px solid #c3c4c7;border-radius:4px;padding:12px 16px;min-width:150px">';
-		echo '<div style="font-size:12px;color:#50575e">' . esc_html( $label ) . '</div>';
-		echo '<div style="font-size:26px;line-height:1.3;font-weight:600;color:#1d2327">' . esc_html( $value ) . '</div>';
+		echo '<div class="tfwp-tile">';
+		echo '<div class="tfwp-tile-label">' . esc_html( $label ) . '</div>';
+		echo '<div class="tfwp-tile-value">' . esc_html( $value ) . '</div>';
 		if ( '' !== $note ) {
-			echo '<div style="font-size:12px;color:#50575e">' . esc_html( $note ) . '</div>';
+			echo '<div class="tfwp-tile-note">' . esc_html( $note ) . '</div>';
 		}
 		echo '</div>';
 	}
@@ -186,38 +189,41 @@ class TFWP_Dashboard {
 	private static function chart( array $series, $verb ) {
 		$max = max( 1, max( $series ) );
 
-		echo '<h3>' . esc_html( $verb ) . ' per day, last 30 days</h3>';
+		echo '<section class="tfwp-card"><header><h2>' . esc_html( $verb . ' per day' ) . '</h2><span class="tfwp-card-note">Last 30 days</span></header><div class="tfwp-card-body">';
 
 		if ( array_sum( $series ) < 1 ) {
-			echo '<p>Nothing yet. Counting started when this version was installed.</p>';
+			echo '<div class="tfwp-empty"><span class="dashicons dashicons-chart-bar" aria-hidden="true"></span>Nothing yet. Counting started when this version was installed, so the first figures appear with the next blocked request.</div>';
+			echo '</div>';
+			self::upstream_line();
+			echo '</section>';
 			return;
 		}
 
-		$height = 120;
+		$height = 140;
 		$days   = array_keys( $series );
 
-		echo '<div style="max-width:820px;background:#fff;border:1px solid #c3c4c7;border-radius:4px;padding:12px 16px 8px">';
-		echo '<div style="font-size:12px;color:#50575e;margin-bottom:4px">Peak: ' . esc_html( number_format_i18n( $max ) ) . ' in a day</div>';
-		echo '<div role="img" aria-label="' . esc_attr( $verb . ' requests per day over the last 30 days. The figures are in the table below.' ) . '" style="display:flex;align-items:flex-end;gap:2px;height:' . (int) $height . 'px;border-bottom:1px solid #c3c4c7">';
+		echo '<div class="tfwp-chart-peak">Peak: ' . esc_html( number_format_i18n( $max ) ) . ' in a day</div>';
+		echo '<div class="tfwp-chart" role="img" aria-label="' . esc_attr( $verb . ' requests per day over the last 30 days. The figures are in the table below.' ) . '">';
 		foreach ( $series as $day => $hits ) {
 			$bar = ( $hits > 0 ) ? max( 2, (int) round( $hits * $height / $max ) ) : 0;
 			printf(
-				'<div title="%s" style="flex:1 1 0;height:%dpx;display:flex;align-items:flex-end"><div style="width:100%%;height:%dpx;background:#2271b1;border-radius:4px 4px 0 0"></div></div>',
+				'<div class="tfwp-chart-slot" title="%s"><div class="tfwp-chart-bar" style="height:%dpx"></div></div>',
 				esc_attr( self::day_label( $day ) . ': ' . number_format_i18n( $hits ) ),
-				(int) $height,
 				(int) $bar
 			);
 		}
 		echo '</div>';
-		echo '<div style="display:flex;justify-content:space-between;font-size:12px;color:#50575e;margin-top:4px"><span>' . esc_html( self::day_label( $days[0] ) ) . '</span><span>' . esc_html( self::day_label( $days[ count( $days ) - 1 ] ) ) . '</span></div>';
+		echo '<div class="tfwp-chart-axis"><span>' . esc_html( self::day_label( $days[0] ) ) . '</span><span>' . esc_html( self::day_label( $days[ count( $days ) - 1 ] ) ) . '</span></div>';
 
-		echo '<details style="margin-top:6px"><summary style="font-size:12px;color:#50575e;cursor:pointer">Show as a table</summary>';
-		echo '<table class="widefat striped" style="max-width:320px;margin-top:6px"><thead><tr><th>Day</th><th style="text-align:right">Requests</th></tr></thead><tbody>';
+		echo '<details style="margin-top:8px"><summary class="tfwp-chart-peak" style="cursor:pointer">Show as a table</summary>';
+		echo '<table class="tfwp-table" style="max-width:320px"><thead><tr><th>Day</th><th class="is-num">Requests</th></tr></thead><tbody>';
 		foreach ( array_reverse( $series, true ) as $day => $hits ) {
-			printf( '<tr><td>%s</td><td style="text-align:right">%s</td></tr>', esc_html( self::day_label( $day ) ), esc_html( number_format_i18n( $hits ) ) );
+			printf( '<tr><td>%s</td><td class="is-num">%s</td></tr>', esc_html( self::day_label( $day ) ), esc_html( number_format_i18n( $hits ) ) );
 		}
 		echo '</tbody></table></details>';
 		echo '</div>';
+		self::upstream_line();
+		echo '</section>';
 	}
 
 	/**
@@ -225,7 +231,7 @@ class TFWP_Dashboard {
 	 */
 	private static function upstream_line() {
 		if ( ! TFWP_Stats::reporting_enabled() ) {
-			echo '<p class="description">Block counts are kept on this site only: reporting them to Threatfeed is switched off.</p>';
+			echo '<div class="tfwp-card-foot">Block counts are kept on this site only: reporting them to Threatfeed is switched off.</div>';
 			return;
 		}
 
@@ -244,7 +250,7 @@ class TFWP_Dashboard {
 			$line .= ' Last problem: ' . (string) $state['last_error'];
 		}
 
-		echo '<p class="description">' . esc_html( $line ) . ' The listed addresses this site turns away are reported with a count, so the list reflects who is still attacking.</p>';
+		echo '<div class="tfwp-card-foot">' . esc_html( $line ) . ' The listed addresses this site turns away are reported with a count, so the list reflects who is still attacking.</div>';
 	}
 
 	private static function day_label( $day ) {

@@ -1,0 +1,112 @@
+=== Threatfeed WP ===
+Tags: security, firewall, blocklist, two-factor, login security
+Requires at least: 5.8
+Tested up to: 7.1
+Requires PHP: 7.4
+Stable tag: 0.2.1
+License: GPLv2 or later
+License URI: https://www.gnu.org/licenses/gpl-2.0.html
+
+A firewall that enforces your Threatfeed blocklist and reports attackers, so a detection on one site protects the rest.
+
+== Description ==
+
+Threatfeed WP connects a WordPress site to a Threatfeed server that you run. It has two halves, which are useful independently.
+
+* **Enforcement.** A synced blocklist of high-confidence addresses is checked on every request, with a cached live lookup for logins, XML-RPC calls and REST writes.
+* **Detection.** Six jails watch for failed logins, XML-RPC abuse, probe scanning, username enumeration, REST authentication abuse and request floods. A jail that passes its threshold bans the address on this site and reports it to your Threatfeed server.
+
+Around those two:
+
+* Counts of everything the firewall turned away, with a 30-day chart and a dashboard widget.
+* Two-factor login codes for any account, an optional login challenge, and login messages that do not confirm which usernames exist.
+* A daily check of the installed WordPress, plugin and theme versions against published vulnerabilities.
+* An optional country rule, for the login paths or the whole site.
+* An optional export of the blocklist to nginx or Cloudflare.
+
+The plugin starts in monitor mode, where it records what it would have blocked and blocks nothing. Signed-in administrators and the allowlist are never blocked.
+
+A Threatfeed server and a client API key are required. The plugin does nothing useful without them.
+
+Every guide is available inside wp-admin under Threatfeed → Status → Documentation, and in the `docs` folder of the plugin.
+
+== Installation ==
+
+1. Upload the `threatfeed-wp` folder to `wp-content/plugins/`, or upload the zip under Plugins → Add New → Upload Plugin.
+2. Add your server address and client key to `wp-config.php`, above the "stop editing" line:
+
+`define( 'TFWP_API_URL', 'https://threatfeed.example.com' );`
+`define( 'TFWP_API_KEY', 'your-client-api-key' );`
+
+3. Activate the plugin. Your current address is put on the allowlist.
+4. If the site is behind Cloudflare, a load balancer or another proxy, set the trusted proxies before anything else. See the "Visitor addresses and proxies" guide.
+5. Leave the mode on Monitor, read the activity log for a few days, then switch to Enforce under Threatfeed → Settings.
+
+== Frequently Asked Questions ==
+
+= Where is the documentation? =
+
+In wp-admin under Threatfeed → Status → Documentation. Each tab and the Settings screen also link to the guide that explains them. The guides ship with the plugin, so they match the version you run.
+
+= How do I switch everything off quickly? =
+
+Run `wp tfwp disable`, or create an empty file named `threatfeed-wp-disabled` in `wp-content`, or add `define( 'TFWP_DISABLE', true );` to `wp-config.php`.
+
+= Can it lock me out? =
+
+Signed-in administrators and allowlisted addresses are never blocked, your own address is allowlisted on activation, and the country rule refuses to list the country you are connecting from. If it still happens, use the kill switch above.
+
+= How does it update? =
+
+From the GitHub Releases of the plugin's repository, through the normal Plugins screen. Automatic updates use the standard WordPress per-plugin switch and are off until you turn them on. `define( 'TFWP_DISABLE_UPDATES', true );` stops the check.
+
+= Is it translated? =
+
+Not yet. The admin screens are in English.
+
+== External services ==
+
+This plugin sends data to services outside the site. The full list, with what is sent and the setting that controls each item, is in the "What it stores and what it sends" guide.
+
+= Your Threatfeed server =
+
+The server named in `TFWP_API_URL`, which you or your provider run. The plugin cannot work without it.
+
+* Blocklist download, on the sync schedule: the site's client key.
+* Live lookup, for a login, XML-RPC call or REST write from an unknown address: that visitor's IP address.
+* Attacker reports, when a jail bans an address or you block one by hand: the IP address, the kind of attack and a short reason.
+* Block counts and heartbeat, every fifteen minutes: listed addresses that were turned away with their request counts, the plugin version, mode, counters and the site's hostname.
+* Vulnerability check, daily: the names and versions of WordPress and of the installed plugins and themes that come from wordpress.org.
+
+Terms and privacy are those of whoever operates that server.
+
+= GitHub =
+
+When WordPress checks for plugin updates, the plugin asks the GitHub API for the latest release of its repository. The request carries the plugin version and nothing about the site or its visitors. `TFWP_DISABLE_UPDATES` stops it. [GitHub terms of service](https://docs.github.com/en/site-policy/github-terms/github-terms-of-service), [GitHub privacy statement](https://docs.github.com/en/site-policy/privacy-policies/github-general-privacy-statement).
+
+= Cloudflare Turnstile =
+
+Only if you switch on the login challenge. The visitor's browser loads the Turnstile script from Cloudflare on the login, registration and lost-password forms, and the site sends the visitor's response token and IP address to Cloudflare to confirm the challenge was passed. [Cloudflare terms](https://www.cloudflare.com/website-terms/), [Cloudflare privacy policy](https://www.cloudflare.com/privacypolicy/).
+
+= Cloudflare API =
+
+Only if you configure the Cloudflare edge export. The blocklist addresses are sent to an IP list in your own Cloudflare account, using the API token you set in `wp-config.php`.
+
+== Changelog ==
+
+= 0.2.1 =
+* Redesigned admin screens, with the status page split into tabs.
+* Documentation readable inside wp-admin.
+* The country rule can take the country from the Threatfeed server, Cloudflare or your own web server.
+* Activity log filter, search and paging.
+* Code checked against the WordPress coding standards.
+
+= 0.2.0 =
+* Block counts and chart, two-factor login codes, known-vulnerability check, country rule, rate limit, login challenge, weekly summary email and multisite support.
+
+The full notes for every version are in CHANGELOG.md and under Threatfeed → Status → Documentation → Changelog.
+
+== Upgrade Notice ==
+
+= 0.2.1 =
+Nothing to do after updating. Existing settings keep working.

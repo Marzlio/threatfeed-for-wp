@@ -43,6 +43,9 @@ class TFWP_Admin {
 
 	const NONCE = 'tfwp_admin';
 
+	/** How far back the activity tab reads. Filtering happens in PHP, so it is bounded. */
+	const LOG_VIEW = 1000;
+
 	/**
 	 * Carries the outcome of a button press across the redirect that follows it.
 	 *
@@ -276,6 +279,37 @@ class TFWP_Admin {
 		$codes = TFWP_Country::clean_codes( (array) preg_split( '/[\s,;]+/', $raw ) );
 		$scope = ( isset( $post['tfwp_country_scope'] ) && TFWP_Country::SCOPE_SITE === $post['tfwp_country_scope'] ) ? TFWP_Country::SCOPE_SITE : TFWP_Country::SCOPE_LOGIN;
 
+		// Where the country comes from. A constant in wp-config.php wins, and
+		// then the choice on the screen is not stored at all.
+		$before = TFWP_Country::source();
+		if ( ! $before['locked'] ) {
+			$kind = isset( $post['tfwp_country_source'] ) ? sanitize_key( (string) $post['tfwp_country_source'] ) : TFWP_Country::SOURCE_THREATFEED;
+			if ( ! in_array( $kind, array( TFWP_Country::SOURCE_THREATFEED, TFWP_Country::SOURCE_CLOUDFLARE, TFWP_Country::SOURCE_SERVER ), true ) ) {
+				$kind = TFWP_Country::SOURCE_THREATFEED;
+			}
+
+			$typed = isset( $post['tfwp_country_header'] ) ? trim( (string) $post['tfwp_country_header'] ) : '';
+			$name  = TFWP_Country::clean_name( $typed );
+			if ( TFWP_Country::SOURCE_SERVER === $kind && '' === $name ) {
+				$name      = TFWP_Country::DEFAULT_VARIABLE;
+				$notices[] = self::notice( 'warning', sprintf( 'That is not a usable header or variable name, so %s was kept. Use letters, digits, hyphens and underscores.', $name ) );
+			}
+			if ( '' !== $name ) {
+				TFWP_Settings::set( 'country_header', $name );
+			}
+			TFWP_Settings::set( 'country_source', $kind );
+		}
+
+		$source = TFWP_Country::source();
+		if ( '' !== $source['name'] && '' === TFWP_Country::read( $source['name'] ) && ( ! empty( $codes ) || $source['kind'] !== $before['kind'] ) ) {
+			$notices[] = self::notice(
+				'warning',
+				TFWP_Country::SOURCE_CLOUDFLARE === $source['kind']
+					? 'This request did not carry a country from Cloudflare (no CF-IPCountry header). Until it does, the country rule has nothing to go on. Check that the site is proxied through Cloudflare and that IP Geolocation is on there.'
+					: sprintf( 'This request did not carry a country in %s. Until the web server sets it, the country rule has nothing to go on.', $source['name'] )
+			);
+		}
+
 		if ( ! empty( $codes ) ) {
 			// Where is the person pressing Save? Asked fresh, because the rule is
 			// about to depend on the answer.
@@ -294,8 +328,12 @@ class TFWP_Admin {
 				$notices[] = self::notice( 'warning', 'The country rule was saved, but the country of your own address could not be worked out, so it could not be checked against the rule. Addresses on the allowlist and signed-in administrators are never blocked by it.' );
 			}
 
-			if ( ! TFWP_Settings::get( 'lookup_enabled', 1 ) && ! ( defined( 'TFWP_COUNTRY_HEADER' ) && TFWP_COUNTRY_HEADER ) ) {
-				$notices[] = self::notice( 'warning', 'The country rule has nothing to go on: live lookups are off and TFWP_COUNTRY_HEADER is not set, so the plugin never learns a visitor\'s country.' );
+			if ( ! TFWP_Settings::get( 'lookup_enabled', 1 ) && '' === $source['name'] ) {
+				$notices[] = self::notice( 'warning', 'The country rule has nothing to go on: live lookups are off and no CDN or web server source is chosen, so the plugin never learns a visitor\'s country.' );
+			}
+
+			if ( TFWP_Country::SCOPE_SITE === $scope && '' === $source['name'] ) {
+				$notices[] = self::notice( 'warning', 'The rule is set to every request, but with Threatfeed as the source the country is only known for logins, XML-RPC and REST writes. Choose Cloudflare or your web server as the source to cover the whole site.' );
 			}
 		}
 
@@ -522,7 +560,7 @@ class TFWP_Admin {
 	}
 
 	private static function handle_test_ip() {
-		$ip = isset( $_POST['tfwp_ip'] ) ? trim( (string) wp_unslash( $_POST['tfwp_ip'] ) ) : ''; // phpcs:ignore WordPress.Security.NonceVerification.Missing
+		$ip = isset( $_POST['tfwp_ip'] ) ? sanitize_text_field( wp_unslash( $_POST['tfwp_ip'] ) ) : ''; // phpcs:ignore WordPress.Security.NonceVerification.Missing
 
 		$verdict = self::verdict( $ip );
 
@@ -547,7 +585,7 @@ class TFWP_Admin {
 	}
 
 	private static function handle_ban() {
-		$ip     = isset( $_POST['tfwp_ip'] ) ? trim( (string) wp_unslash( $_POST['tfwp_ip'] ) ) : ''; // phpcs:ignore WordPress.Security.NonceVerification.Missing
+		$ip     = isset( $_POST['tfwp_ip'] ) ? sanitize_text_field( wp_unslash( $_POST['tfwp_ip'] ) ) : ''; // phpcs:ignore WordPress.Security.NonceVerification.Missing
 		$reason = isset( $_POST['tfwp_reason'] ) ? sanitize_text_field( (string) wp_unslash( $_POST['tfwp_reason'] ) ) : ''; // phpcs:ignore WordPress.Security.NonceVerification.Missing
 		$days   = isset( $_POST['tfwp_days'] ) ? (int) $_POST['tfwp_days'] : 7; // phpcs:ignore WordPress.Security.NonceVerification.Missing
 		$days   = max( 1, min( 365, $days ) );
@@ -606,7 +644,7 @@ class TFWP_Admin {
 	}
 
 	private static function handle_unban() {
-		$ip = isset( $_POST['tfwp_ip'] ) ? trim( (string) wp_unslash( $_POST['tfwp_ip'] ) ) : ''; // phpcs:ignore WordPress.Security.NonceVerification.Missing
+		$ip = isset( $_POST['tfwp_ip'] ) ? sanitize_text_field( wp_unslash( $_POST['tfwp_ip'] ) ) : ''; // phpcs:ignore WordPress.Security.NonceVerification.Missing
 
 		if ( ! TFWP_IP::is_valid( $ip ) ) {
 			return array( 'notices' => array( self::notice( 'error', 'That is not a valid IP address.' ) ) );
@@ -657,11 +695,11 @@ class TFWP_Admin {
 	 * @return array
 	 */
 	private static function flush_result_notices( array $result, $single ) {
-		if ( '' !== (string) $result['error'] && (int) $result['sent'] === 0 && (int) $result['failed'] === 0 && (int) $result['skipped'] === 0 ) {
+		if ( '' !== (string) $result['error'] && 0 === (int) $result['sent'] && 0 === (int) $result['failed'] && 0 === (int) $result['skipped'] ) {
 			return array( 'notices' => array( self::notice( 'error', (string) $result['error'] ) ) );
 		}
 
-		if ( $single && (int) $result['sent'] === 0 && (int) $result['skipped'] === 0 && (int) $result['failed'] === 0 ) {
+		if ( $single && 0 === (int) $result['sent'] && 0 === (int) $result['skipped'] && 0 === (int) $result['failed'] ) {
 			return array( 'notices' => array( self::notice( 'warning', 'That report is no longer queued.' ) ) );
 		}
 
@@ -756,50 +794,8 @@ class TFWP_Admin {
 			return;
 		}
 
-		$reason = TFWP_Failsafe::disabled_reason();
-		if ( 'constant' === $reason ) {
-			self::print_notice( 'error', 'Threatfeed is switched off: TFWP_DISABLE is set in wp-config.php. Nothing is blocked, no hits are recorded and nothing is reported.' );
-		} elseif ( 'file' === $reason ) {
-			self::print_notice(
-				'error',
-				sprintf( 'Threatfeed is switched off by the kill-switch file at %s. Delete it to resume. Nothing is blocked, recorded or reported while it exists.', TFWP_Failsafe::disable_file() )
-			);
-		}
-
-		if ( ! TFWP_Settings::configured() ) {
-			self::print_notice(
-				'error',
-				'Threatfeed cannot reach its API: ' . TFWP_Settings::configuration_problem()
-				. ' Until that is fixed the blocklist cannot sync, lookups are unavailable and nothing is reported upstream.'
-			);
-		} elseif ( TFWP_Sync::is_stale() ) {
-			$sync = TFWP_Sync::state();
-			self::print_notice(
-				'error',
-				sprintf(
-					'The Threatfeed blocklist has not synced for %1$s (%2$d failed attempts in a row). The site is still blocking what it knew then, and nothing newer.%3$s',
-					self::duration( (int) TFWP_Sync::feed_age() ),
-					(int) $sync['failures'],
-					( '' !== (string) $sync['last_error'] ) ? ' Last error: ' . (string) $sync['last_error'] : ' Check that WP-Cron is running.'
-				)
-			);
-		}
-
-		$private = self::proxy_symptom();
-		if ( null !== $private ) {
-			self::print_notice(
-				'error',
-				sprintf(
-					'Threatfeed is resolving visitors to private addresses (most recently %s, %s). That means the trusted-proxy configuration is wrong, and while it is wrong every jail is silently useless: thresholds are reached but nothing can be banned, because the address being counted belongs to your proxy rather than to a visitor. Check TFWP_TRUSTED_PROXIES and TFWP_CLIENT_IP_HEADER against the address in REMOTE_ADDR.',
-					isset( $private['ip'] ) ? $private['ip'] : 'unknown',
-					self::ago( isset( $private['time'] ) ? (int) $private['time'] : 0 )
-				)
-			);
-		}
-
-		$report_notice = self::report_health_notice();
-		if ( null !== $report_notice ) {
-			self::print_notice( 'warning', $report_notice );
+		foreach ( self::problems() as $problem ) {
+			self::print_notice( 'bad' === $problem['level'] ? 'error' : 'warning', $problem['text'] );
 		}
 	}
 
@@ -829,10 +825,12 @@ class TFWP_Admin {
 		$state  = TFWP_Reporter::state();
 		$now    = time();
 
-		if ( (int) $counts['events_24h'] > 0 ) {
+		// Only a ban is reported. Hits that stay under a jail's threshold send
+		// nothing, so they are not a sign that reporting is stuck.
+		if ( (int) $counts['bans_24h'] > 0 ) {
 			$last_success = (int) $state['last_success'];
 			if ( $last_success > 0 && ( $now - $last_success ) > ( 7 * DAY_IN_SECONDS ) ) {
-				return 'Jails recorded hits in the last 24 hours, but nothing has been reported upstream successfully in over a week. Check the Reporting section on the Status page, the circuit breaker, and TFWP_TRUSTED_PROXIES.';
+				return 'Jails banned addresses in the last 24 hours, but nothing has been reported upstream successfully in over a week. Check the Reporting section on the Status page, the circuit breaker, and TFWP_TRUSTED_PROXIES.';
 			}
 			if ( 0 === $last_success && (int) $state['last_run'] > 0 && ( $now - (int) $state['last_run'] ) > DAY_IN_SECONDS ) {
 				return 'Reporting flush attempts are running but none have succeeded yet. Open Threatfeed → Status and read the last error under Reporting.';
@@ -868,7 +866,8 @@ class TFWP_Admin {
 	}
 
 	/**
-	 * Only the plugin's own screens, the dashboard and the plugins list.
+	 * Only the dashboard and the plugins list. The plugin's own screens show the
+	 * same list in the page.
 	 *
 	 * These notices matter, but a permanent banner on every screen in wp-admin
 	 * trains people to ignore it.
@@ -885,7 +884,7 @@ class TFWP_Admin {
 
 		$id = (string) $screen->id;
 
-		return ( false !== strpos( $id, self::MENU_SLUG ) ) || in_array( $id, array( 'dashboard', 'plugins' ), true );
+		return in_array( $id, array( 'dashboard', 'plugins' ), true );
 	}
 
 	private static function print_notice( $type, $text ) {
@@ -898,53 +897,344 @@ class TFWP_Admin {
 
 	/* --------------------------------------------------------- status screen */
 
+	/**
+	 * The tabs of the status screen, in the order they are shown.
+	 *
+	 * @return array<string,string>
+	 */
+	/**
+	 * Settings link beside Deactivate on the Plugins screen.
+	 *
+	 * @param string[] $links Existing action links.
+	 * @return string[]
+	 */
+	public static function action_links( $links ) {
+		if ( ! current_user_can( self::CAP ) ) {
+			return $links;
+		}
+		$own = array(
+			'settings' => '<a href="' . esc_url( admin_url( 'admin.php?page=' . self::SETTINGS_SLUG ) ) . '">Settings</a>',
+		);
+		return array_merge( $own, (array) $links );
+	}
+
+	/**
+	 * Documentation link in the plugin's row on the Plugins screen.
+	 *
+	 * @param string[] $links Existing row links.
+	 * @param string   $file  Plugin file the row belongs to.
+	 * @return string[]
+	 */
+	public static function row_meta( $links, $file ) {
+		if ( plugin_basename( TFWP_FILE ) !== $file || ! current_user_can( self::CAP ) ) {
+			return $links;
+		}
+		$links   = (array) $links;
+		$links[] = '<a href="' . esc_url( self::docs_url() ) . '">Documentation</a>';
+		return $links;
+	}
+
+	private static function tabs() {
+		return array(
+			'overview'        => 'Overview',
+			'firewall'        => 'Firewall',
+			'login'           => 'Login security',
+			'vulnerabilities' => 'Vulnerabilities',
+			'activity'        => 'Activity',
+			'diagnostics'     => 'Diagnostics',
+			'docs'            => 'Documentation',
+		);
+	}
+
+	private static function current_tab() {
+		// Read-only navigation; nothing is changed by which tab is shown.
+		$tab = isset( $_GET['tab'] ) ? sanitize_key( wp_unslash( $_GET['tab'] ) ) : ''; // phpcs:ignore WordPress.Security.NonceVerification.Recommended
+		return array_key_exists( $tab, self::tabs() ) ? $tab : 'overview';
+	}
+
+	private static function tab_url( $tab ) {
+		$url = admin_url( 'admin.php?page=' . self::MENU_SLUG );
+		return ( 'overview' === $tab ) ? $url : add_query_arg( 'tab', $tab, $url );
+	}
+
+	/**
+	 * Stylesheet for the plugin's own screens only.
+	 *
+	 * @param string $hook
+	 */
+	public static function assets( $hook ) {
+		if ( false === strpos( (string) $hook, self::MENU_SLUG ) ) {
+			return;
+		}
+		wp_enqueue_style( 'tfwp-admin', plugins_url( 'assets/admin.css', TFWP_FILE ), array(), TFWP_VERSION );
+	}
+
+	/**
+	 * The band across the top of both screens: what this is, whether it is
+	 * blocking, and the tabs.
+	 *
+	 * @param string $current Tab key, or 'settings'.
+	 */
+	private static function header( $current ) {
+		$reason = TFWP_Failsafe::disabled_reason();
+		if ( '' !== $reason ) {
+			$pill = self::pill( 'Switched off', 'bad', true );
+		} elseif ( TFWP_Settings::is_enforcing() ) {
+			$pill = self::pill( 'Enforcing', 'good', true );
+		} else {
+			$pill = self::pill( 'Monitor mode', 'warn', true );
+		}
+
+		$findings = count( TFWP_Vulnerabilities::findings() );
+
+		$guide = '';
+		$about = TFWP_Docs::page_for_tab( $current );
+		if ( '' !== $about ) {
+			$pages = TFWP_Docs::pages();
+			$guide = sprintf(
+				'<a class="tfwp-guide" href="%s"><span class="dashicons dashicons-editor-help" aria-hidden="true"></span> %s</a>',
+				esc_url( self::docs_url( $about ) ),
+				esc_html( 'Guide: ' . $pages[ $about ]['title'] )
+			);
+		}
+
+		echo '<div class="tfwp-header">';
+		echo '<div class="tfwp-logo"><span class="dashicons dashicons-shield" aria-hidden="true"></span></div>';
+		echo '<div class="tfwp-title"><h1>Threatfeed</h1><p>' . esc_html( 'Firewall and attack sensor for ' . TFWP_API::source_host() ) . '</p></div>';
+		echo '<div class="tfwp-header-side">' . $guide . '<span>' . esc_html( 'Version ' . TFWP_VERSION ) . '</span>' . $pill . '</div>'; // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped -- built by pill().
+		echo '</div>';
+
+		echo '<nav class="tfwp-tabs" aria-label="Threatfeed sections">';
+		foreach ( self::tabs() as $key => $label ) {
+			printf(
+				'<a href="%s" class="%s"%s>%s%s</a>',
+				esc_url( self::tab_url( $key ) ),
+				( $current === $key ) ? 'is-current' : '',
+				( $current === $key ) ? ' aria-current="page"' : '',
+				esc_html( $label ),
+				( 'vulnerabilities' === $key && $findings > 0 ) ? ' <span class="tfwp-count">' . esc_html( (string) $findings ) . '</span>' : ''
+			);
+		}
+		printf(
+			'<a href="%s" class="tfwp-tab-end %s"%s><span class="dashicons dashicons-admin-generic" aria-hidden="true"></span> Settings</a>',
+			esc_url( admin_url( 'admin.php?page=' . self::SETTINGS_SLUG ) ),
+			( 'settings' === $current ) ? 'is-current' : '',
+			( 'settings' === $current ) ? ' aria-current="page"' : ''
+		);
+		echo '</nav>';
+
+		// WordPress moves its notices to just after this marker.
+		echo '<hr class="wp-header-end" />';
+	}
+
+	/**
+	 * @param string $text
+	 * @param string $tone  good, warn, bad or ''.
+	 * @param bool   $large
+	 * @return string Escaped markup.
+	 */
+	private static function pill( $text, $tone = '', $large = false ) {
+		$class = 'tfwp-pill';
+		if ( in_array( $tone, array( 'good', 'warn', 'bad' ), true ) ) {
+			$class .= ' is-' . $tone;
+		}
+		if ( $large ) {
+			$class .= ' is-large';
+		}
+		return '<span class="' . esc_attr( $class ) . '">' . esc_html( $text ) . '</span>';
+	}
+
+	private static function card_open( $title, $note = '', $flush = false ) {
+		echo '<section class="tfwp-card' . ( $flush ? ' is-flush' : '' ) . '">';
+		echo '<header><h2>' . esc_html( $title ) . '</h2>';
+		if ( '' !== $note ) {
+			echo '<span class="tfwp-card-note">' . esc_html( $note ) . '</span>';
+		}
+		echo '</header><div class="tfwp-card-body">';
+	}
+
+	private static function card_close( $foot = '' ) {
+		echo '</div>';
+		if ( '' !== $foot ) {
+			echo '<div class="tfwp-card-foot">' . esc_html( $foot ) . '</div>';
+		}
+		echo '</section>';
+	}
+
+	private static function empty_state( $icon, $text ) {
+		echo '<div class="tfwp-empty"><span class="dashicons dashicons-' . esc_attr( $icon ) . '" aria-hidden="true"></span>' . esc_html( $text ) . '</div>';
+	}
+
+	/**
+	 * A button that posts one action back to the tab it sits on.
+	 */
+	private static function action_button( $action, $label, $class = 'secondary', array $fields = array() ) {
+		echo '<form method="post" action="' . esc_url( self::page_url( self::MENU_SLUG ) ) . '" class="tfwp-inline-form">';
+		wp_nonce_field( self::NONCE . '_' . $action );
+		echo '<input type="hidden" name="tfwp_action" value="' . esc_attr( $action ) . '" />';
+		foreach ( $fields as $name => $value ) {
+			echo '<input type="hidden" name="' . esc_attr( $name ) . '" value="' . esc_attr( (string) $value ) . '" />';
+		}
+		submit_button( $label, $class, 'submit', false );
+		echo '</form>';
+	}
+
 	public static function render_status() {
 		if ( ! current_user_can( self::CAP ) ) {
 			wp_die( esc_html( 'You do not have permission to view this page.' ), '', array( 'response' => 403 ) );
 		}
 
-		echo '<div class="wrap">';
-		echo '<h1>Threatfeed</h1>';
+		$tab = self::current_tab();
 
+		echo '<div class="wrap tfwp">';
+		self::header( $tab );
 		self::render_result();
-		self::section_mode();
-		TFWP_Dashboard::render_overview();
-		self::section_vulnerabilities();
-		self::section_updates();
-		self::section_actions();
-		self::section_sync();
-		self::section_jails();
-		self::section_bans();
-		self::section_reports();
-		self::section_export();
-		self::section_log();
+
+		if ( 'overview' !== $tab && 'docs' !== $tab ) {
+			self::attention_line();
+		}
+
+		switch ( $tab ) {
+			case 'firewall':
+				self::tab_firewall();
+				break;
+			case 'login':
+				self::tab_login();
+				break;
+			case 'vulnerabilities':
+				self::section_vulnerabilities();
+				break;
+			case 'activity':
+				self::section_log();
+				break;
+			case 'diagnostics':
+				self::tab_diagnostics();
+				break;
+			case 'docs':
+				self::tab_docs();
+				break;
+			default:
+				self::tab_overview();
+		}
 
 		echo '</div>';
 	}
 
-	private static function section_mode() {
-		$reason    = TFWP_Failsafe::disabled_reason();
-		$enforcing = TFWP_Settings::is_enforcing();
+	/**
+	 * Everything that needs the owner's attention, worst first.
+	 *
+	 * The admin notices on the dashboard and the plugins list come from the same
+	 * list, so the two cannot disagree.
+	 *
+	 * @return array<int,array{level:string,text:string,tab:string}>
+	 */
+	private static function problems() {
+		$out = array();
 
-		if ( '' !== $reason ) {
-			echo '<div class="notice notice-error notice-large"><p style="font-size:1.1em"><strong>Enforcement is switched off.</strong> ';
-			if ( 'constant' === $reason ) {
-				echo 'TFWP_DISABLE is set in wp-config.php.';
-			} else {
-				echo 'The kill-switch file exists at <code>' . esc_html( TFWP_Failsafe::disable_file() ) . '</code>.';
-			}
-			echo ' Nothing is blocked, no jail records a hit and nothing is reported upstream.</p></div>';
-		} elseif ( $enforcing ) {
-			echo '<div class="notice notice-success notice-large"><p style="font-size:1.1em"><strong>Enforcing.</strong> Matching requests are turned away with a 403.</p></div>';
-		} else {
-			echo '<div class="notice notice-warning notice-large"><p style="font-size:1.1em"><strong>Monitor mode.</strong> '
-				. 'Every decision is reached and recorded, and jail trips do not write ban rows (look for <code>jail_would_ban</code> in the decision log). '
-				. 'A manual Block still writes a row and is turned away with a 403 even in this mode.</p></div>';
+		$reason = TFWP_Failsafe::disabled_reason();
+		if ( 'constant' === $reason ) {
+			$out[] = self::problem( 'bad', 'Threatfeed is switched off: TFWP_DISABLE is set in wp-config.php. Nothing is blocked, no hits are recorded and nothing is reported.' );
+		} elseif ( 'file' === $reason ) {
+			$out[] = self::problem( 'bad', sprintf( 'Threatfeed is switched off by the kill-switch file at %s. Delete it to resume. Nothing is blocked, recorded or reported while it exists.', TFWP_Failsafe::disable_file() ) );
 		}
 
 		if ( ! TFWP_Install::table_exists( 'blocklist' ) ) {
-			echo '<div class="notice notice-error"><p>The plugin\'s tables do not exist. Deactivate and reactivate the plugin, or visit any admin page to let the upgrade routine create them.</p></div>';
+			$out[] = self::problem( 'bad', 'The plugin\'s tables do not exist. Deactivate and reactivate the plugin, or reload this page to let the upgrade routine create them.' );
 		}
+
+		if ( ! TFWP_Settings::configured() ) {
+			$out[] = self::problem(
+				'bad',
+				'Threatfeed cannot reach its API: ' . TFWP_Settings::configuration_problem()
+				. ' Until that is fixed the blocklist cannot sync, lookups are unavailable and nothing is reported upstream.'
+			);
+		} elseif ( TFWP_Sync::is_stale() ) {
+			$sync  = TFWP_Sync::state();
+			$out[] = self::problem(
+				'bad',
+				sprintf(
+					'The Threatfeed blocklist has not synced for %1$s (%2$d failed attempts in a row). The site is still blocking what it knew then, and nothing newer.%3$s',
+					self::duration( (int) TFWP_Sync::feed_age() ),
+					(int) $sync['failures'],
+					( '' !== (string) $sync['last_error'] ) ? ' Last error: ' . (string) $sync['last_error'] : ' Check that WP-Cron is running.'
+				),
+				'diagnostics'
+			);
+		}
+
+		$private = self::proxy_symptom();
+		if ( null !== $private ) {
+			$out[] = self::problem(
+				'bad',
+				sprintf(
+					'Threatfeed is resolving visitors to private addresses (most recently %s, %s). That means the trusted-proxy configuration is wrong, and while it is wrong every jail is silently useless: thresholds are reached but nothing can be banned, because the address being counted belongs to your proxy rather than to a visitor. Check TFWP_TRUSTED_PROXIES and TFWP_CLIENT_IP_HEADER against the address in REMOTE_ADDR.',
+					isset( $private['ip'] ) ? $private['ip'] : 'unknown',
+					self::ago( isset( $private['time'] ) ? (int) $private['time'] : 0 )
+				),
+				'activity'
+			);
+		}
+
+		$report_notice = self::report_health_notice();
+		if ( null !== $report_notice ) {
+			$out[] = self::problem( 'warn', $report_notice, 'diagnostics' );
+		}
+
+		return $out;
+	}
+
+	private static function problem( $level, $text, $tab = '' ) {
+		return array(
+			'level' => (string) $level,
+			'text'  => (string) $text,
+			'tab'   => (string) $tab,
+		);
+	}
+
+	/**
+	 * Problems plus the softer things worth knowing, for the overview.
+	 *
+	 * @return array<int,array{level:string,text:string,tab:string}>
+	 */
+	private static function attention() {
+		$out = self::problems();
+
+		$findings = count( TFWP_Vulnerabilities::findings() );
+		if ( $findings > 0 ) {
+			$out[] = self::problem( 'bad', sprintf( '%d installed item%s a known vulnerability.', $findings, 1 === $findings ? ' has' : 's have' ), 'vulnerabilities' );
+		}
+
+		if ( TFWP_Cron::recently_rescued() ) {
+			$out[] = self::problem( 'warn', 'The site\'s scheduler is not running the plugin\'s tasks, so the plugin has been running them itself when visitors arrive. Add a real cron entry.', 'diagnostics' );
+		}
+
+		$update = TFWP_Updater::status();
+		if ( $update['newer'] ) {
+			$out[] = self::problem( 'info', sprintf( 'Version %s of this plugin is available.', $update['latest'] ), 'diagnostics' );
+		}
+
+		if ( '' === TFWP_Failsafe::disabled_reason() && ! TFWP_Settings::is_enforcing() ) {
+			$out[] = self::problem( 'info', 'Monitor mode: attacks are recognised and recorded, but nothing is turned away yet. Switch to Enforce in Settings once the activity log looks right.', 'activity' );
+		}
+
+		return $out;
+	}
+
+	/**
+	 * On every tab but the overview: one line when something is wrong.
+	 */
+	private static function attention_line() {
+		$problems = self::problems();
+		if ( empty( $problems ) ) {
+			return;
+		}
+		$count = count( $problems );
+		printf(
+			'<div class="notice notice-%s inline"><p><strong>%s</strong> <a href="%s">See the overview</a></p></div>',
+			in_array( 'bad', wp_list_pluck( $problems, 'level' ), true ) ? 'error' : 'warning',
+			esc_html( sprintf( '%d thing%s attention.', $count, 1 === $count ? ' needs' : 's need' ) ),
+			esc_url( self::tab_url( 'overview' ) )
+		);
 	}
 
 	/**
@@ -972,134 +1262,788 @@ class TFWP_Admin {
 		foreach ( array_slice( $findings, 0, 8 ) as $row ) {
 			echo '<li>' . esc_html( TFWP_Vulnerabilities::describe( $row ) ) . '</li>';
 		}
-		echo '</ul><p><a href="' . esc_url( admin_url( 'update-core.php' ) ) . '">Go to Updates</a> &middot; <a href="' . esc_url( self::page_url( self::MENU_SLUG ) ) . '">Details</a></p></div>';
+		echo '</ul><p><a href="' . esc_url( admin_url( 'update-core.php' ) ) . '">Go to Updates</a> &middot; <a href="' . esc_url( self::tab_url( 'vulnerabilities' ) ) . '">Details</a></p></div>';
 	}
 
-	private static function section_vulnerabilities() {
-		echo '<h2>Known vulnerabilities</h2>';
+	/* --------------------------------------------------------------- overview */
 
+	private static function tab_overview() {
+		self::health_panel();
+		TFWP_Dashboard::render_overview();
+		self::glance();
+	}
+
+	private static function health_panel() {
+		$items  = self::attention();
+		$levels = wp_list_pluck( $items, 'level' );
+
+		if ( in_array( 'bad', $levels, true ) ) {
+			$tone  = 'bad';
+			$icon  = 'warning';
+			$title = 'This site needs attention';
+		} elseif ( in_array( 'warn', $levels, true ) ) {
+			$tone  = 'warn';
+			$icon  = 'warning';
+			$title = 'Working, with something to check';
+		} elseif ( ! TFWP_Settings::is_enforcing() ) {
+			$tone  = 'warn';
+			$icon  = 'visibility';
+			$title = 'Watching, not yet blocking';
+		} else {
+			$tone  = 'good';
+			$icon  = 'yes-alt';
+			$title = 'This site is protected';
+		}
+
+		$sync = TFWP_Sync::state();
+		$last = max( (int) $sync['last_success'], (int) $sync['last_run'] );
+		$line = sprintf(
+			'%s addresses and ranges on the blocklist, last updated %s.',
+			number_format_i18n( TFWP_Store::count() ),
+			$last > 0 ? self::ago( $last ) : 'never'
+		);
+
+		echo '<div class="tfwp-health is-' . esc_attr( $tone ) . '">';
+		echo '<span class="dashicons dashicons-' . esc_attr( $icon ) . ' tfwp-health-icon" aria-hidden="true"></span>';
+		echo '<div style="flex:1 1 auto;min-width:0"><h2>' . esc_html( $title ) . '</h2><p>' . esc_html( $line ) . '</p>';
+
+		if ( ! empty( $items ) ) {
+			$labels = array(
+				'bad'  => 'Fix',
+				'warn' => 'Check',
+				'info' => 'Note',
+			);
+			echo '<ul class="tfwp-issues">';
+			foreach ( $items as $item ) {
+				echo '<li>' . self::pill( $labels[ $item['level'] ], 'info' === $item['level'] ? '' : $item['level'] ); // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped -- built by pill().
+				echo '<span style="flex:1 1 auto">' . esc_html( $item['text'] ) . '</span>';
+				if ( '' !== $item['tab'] ) {
+					echo '<a href="' . esc_url( self::tab_url( $item['tab'] ) ) . '">Open &rarr;</a>';
+				}
+				echo '</li>';
+			}
+			echo '</ul>';
+		}
+
+		echo '</div></div>';
+	}
+
+	/**
+	 * Six small answers, each linking to the tab with the detail.
+	 */
+	private static function glance() {
+		$items = array();
+
+		// Blocklist.
+		$sync    = TFWP_Sync::state();
+		$last    = max( (int) $sync['last_success'], (int) $sync['last_run'] );
+		$stale   = TFWP_Settings::configured() && TFWP_Sync::is_stale();
+		$items[] = array(
+			'title' => 'Blocklist',
+			'pill'  => $last < 1 ? self::pill( 'Not synced', 'warn' ) : ( $stale ? self::pill( 'Out of date', 'bad' ) : self::pill( 'Up to date', 'good' ) ),
+			'value' => number_format_i18n( TFWP_Store::count() ) . ' ranges',
+			'note'  => $last > 0 ? 'Updated ' . self::ago( $last ) : 'No sync has finished yet',
+			'tab'   => 'firewall',
+		);
+
+		// Reporting.
+		$queue = TFWP_Reporter::queue_size();
+		if ( ! TFWP_Reporter::is_enabled() ) {
+			$pill  = self::pill( 'Off' );
+			$value = 'Not reporting';
+			$note  = 'Attackers caught here are not shared';
+		} else {
+			$state = TFWP_Reporter::state();
+			$pill  = $queue > 0 ? self::pill( 'Waiting', 'warn' ) : self::pill( 'On', 'good' );
+			$value = $queue > 0 ? number_format_i18n( $queue ) . ' waiting to send' : 'Nothing waiting';
+			$note  = (int) $state['last_success'] > 0 ? 'Last report sent ' . self::ago( (int) $state['last_success'] ) : 'No attacker has been reported yet';
+		}
+		$items[] = array(
+			'title' => 'Reporting attackers',
+			'pill'  => $pill,
+			'value' => $value,
+			'note'  => $note,
+			'tab'   => 'diagnostics',
+		);
+
+		// Server contact.
+		if ( ! TFWP_Heartbeat::is_enabled() ) {
+			$pill  = self::pill( 'Off' );
+			$value = 'Heartbeat is off';
+			$note  = 'The server cannot tell whether this site is healthy';
+		} else {
+			$beat  = TFWP_Heartbeat::state();
+			$sent  = (int) $beat['last_success'];
+			$fresh = $sent > 0 && ( time() - $sent ) < 2 * HOUR_IN_SECONDS;
+			$pill  = $fresh ? self::pill( 'Connected', 'good' ) : self::pill( $sent > 0 ? 'Quiet' : 'Not yet', 'warn' );
+			$value = $sent > 0 ? 'Checked in ' . self::ago( $sent ) : 'No check-in yet';
+			$note  = ( $sent < 1 && '' !== (string) $beat['last_message'] ) ? (string) $beat['last_message'] : 'The Threatfeed server hears from this site';
+		}
+		$items[] = array(
+			'title' => 'Threatfeed server',
+			'pill'  => $pill,
+			'value' => $value,
+			'note'  => $note,
+			'tab'   => 'diagnostics',
+		);
+
+		// Vulnerabilities.
 		if ( ! TFWP_Settings::get( 'vuln_check', 1 ) ) {
-			echo '<p>The daily check is switched off under Settings.</p>';
+			$pill  = self::pill( 'Off' );
+			$value = 'Check is switched off';
+			$note  = 'Switch it on under Settings';
+		} else {
+			$vuln  = TFWP_Vulnerabilities::state();
+			$found = count( TFWP_Vulnerabilities::findings() );
+			if ( (int) $vuln['checked_at'] < 1 ) {
+				$pill  = self::pill( 'Pending', 'warn' );
+				$value = 'Not checked yet';
+				$note  = 'The first check runs shortly after the plugin is installed or updated';
+			} elseif ( $found > 0 ) {
+				$pill  = self::pill( 'Found', 'bad' );
+				$value = sprintf( '%d to fix', $found );
+				$note  = 'Checked ' . self::ago( (int) $vuln['checked_at'] );
+			} else {
+				$pill  = self::pill( 'Clear', 'good' );
+				$value = 'None known';
+				$note  = 'Checked ' . self::ago( (int) $vuln['checked_at'] );
+			}
+		}
+		$items[] = array(
+			'title' => 'Known vulnerabilities',
+			'pill'  => $pill,
+			'value' => $value,
+			'note'  => $note,
+			'tab'   => 'vulnerabilities',
+		);
+
+		// Login security.
+		$enrolled = TFWP_Login::enrolled_count();
+		$items[]  = array(
+			'title' => 'Two-factor login',
+			'pill'  => $enrolled > 0 ? self::pill( 'In use', 'good' ) : self::pill( 'Not in use' ),
+			'value' => sprintf( '%s user%s enrolled', number_format_i18n( $enrolled ), 1 === $enrolled ? '' : 's' ),
+			'note'  => 'Each user switches it on in their own profile',
+			'tab'   => 'login',
+		);
+
+		// Country rule.
+		$blocked = TFWP_Country::blocked();
+		$items[] = array(
+			'title' => 'Country rule',
+			'pill'  => empty( $blocked ) ? self::pill( 'Off' ) : self::pill( 'On', 'good' ),
+			'value' => empty( $blocked ) ? 'No country is blocked' : self::country_list( $blocked ),
+			'note'  => empty( $blocked ) ? 'Set one up under Settings' : ( TFWP_Country::SCOPE_SITE === TFWP_Country::scope() ? 'Applies to the whole site' : 'Applies to the login paths' ),
+			'tab'   => 'firewall',
+		);
+
+		echo '<section class="tfwp-card is-flush"><header><h2>At a glance</h2></header><div class="tfwp-card-body"><div class="tfwp-status">';
+		foreach ( $items as $item ) {
+			echo '<div class="tfwp-status-item">';
+			echo '<h3><span>' . esc_html( $item['title'] ) . '</span>' . $item['pill'] . '</h3>'; // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped -- built by pill().
+			echo '<div class="tfwp-status-value">' . esc_html( $item['value'] ) . '</div>';
+			echo '<div class="tfwp-status-note">' . esc_html( $item['note'] ) . '</div>';
+			echo '<a href="' . esc_url( self::tab_url( $item['tab'] ) ) . '">Details &rarr;</a>';
+			echo '</div>';
+		}
+		echo '</div></div></section>';
+	}
+
+	/**
+	 * "CN, RU, KP and 4 more".
+	 *
+	 * @param string[] $codes
+	 */
+	private static function country_list( array $codes ) {
+		$shown = array_slice( $codes, 0, 6 );
+		$text  = implode( ', ', $shown );
+		if ( count( $codes ) > count( $shown ) ) {
+			$text .= sprintf( ' and %d more', count( $codes ) - count( $shown ) );
+		}
+		return $text;
+	}
+
+	/* --------------------------------------------------------------- firewall */
+
+	private static function tab_firewall() {
+		$settings_url = admin_url( 'admin.php?page=' . self::SETTINGS_SLUG );
+		$sync         = TFWP_Sync::state();
+		$last         = max( (int) $sync['last_success'], (int) $sync['last_run'] );
+		$reason       = TFWP_Failsafe::disabled_reason();
+
+		echo '<div class="tfwp-grid">';
+
+		// What the firewall is doing.
+		self::card_open( 'Protection' );
+		echo '<ul class="tfwp-list">';
+		self::list_row(
+			'Mode',
+			'' !== $reason ? self::pill( 'Switched off', 'bad' ) : ( TFWP_Settings::is_enforcing() ? self::pill( 'Enforcing', 'good' ) : self::pill( 'Monitor mode', 'warn' ) )
+		);
+		self::list_row( 'Blocklist', esc_html( number_format_i18n( TFWP_Store::count() ) . ' ranges' ) );
+		self::list_row( 'Last updated', esc_html( $last > 0 ? self::ago( $last ) : 'never' ) );
+		self::list_row( 'Next update', esc_html( self::ago( (int) wp_next_scheduled( 'tfwp_sync' ) ) ) );
+		self::list_row( 'Confidence floor', esc_html( (string) TFWP_Settings::min_confidence() ) );
+		self::list_row( 'Live lookups on logins', TFWP_Lookup::available() ? self::pill( 'On', 'good' ) : self::pill( 'Off' ) );
+		echo '</ul>';
+		if ( '' === $reason && ! TFWP_Settings::is_enforcing() ) {
+			echo '<p class="description">In monitor mode every decision is reached and recorded, and nothing is turned away. A manual block below still applies.</p>';
+		}
+		if ( TFWP_Lock::held( 'sync' ) ) {
+			echo '<p class="description"><strong>A sync is running now.</strong> Reload to see the result.</p>';
+		}
+		echo '<div class="tfwp-actions" style="margin-top:14px">';
+		self::action_button( 'sync_now', 'Update blocklist now', 'primary' );
+		echo '<a class="button" href="' . esc_url( $settings_url ) . '">Change settings</a>';
+		echo '</div>';
+		self::card_close();
+
+		// The rules an owner sets.
+		$blocked = TFWP_Country::blocked();
+		$jails   = TFWP_Jail_Manager::activity( DAY_IN_SECONDS );
+		$rate    = isset( $jails['rate_limit'] ) ? $jails['rate_limit'] : null;
+		$allow   = TFWP_Settings::allowlist();
+
+		self::card_open( 'Rules' );
+		echo '<ul class="tfwp-list">';
+		self::list_row( 'Country rule', empty( $blocked ) ? self::pill( 'Off' ) : self::pill( 'On', 'good' ) );
+		if ( ! empty( $blocked ) ) {
+			self::list_row( 'Countries turned away', esc_html( self::country_list( $blocked ) ) );
+			self::list_row( 'Applies to', esc_html( TFWP_Country::SCOPE_SITE === TFWP_Country::scope() ? 'The whole site' : 'The login paths' ) );
+		}
+		$country_source = TFWP_Country::source();
+		$source_labels  = array(
+			TFWP_Country::SOURCE_THREATFEED => 'Threatfeed server (login paths only)',
+			TFWP_Country::SOURCE_CLOUDFLARE => 'Cloudflare',
+			TFWP_Country::SOURCE_SERVER     => 'Web server (' . $country_source['name'] . ')',
+		);
+		self::list_row( 'Country comes from', esc_html( $source_labels[ $country_source['kind'] ] ) );
+		if ( null !== $rate ) {
+			if ( empty( $rate['enabled'] ) ) {
+				$rate_pill = self::pill( 'Off' );
+			} elseif ( empty( $rate['enforces'] ) ) {
+				$rate_pill = self::pill( 'Monitoring', 'warn' );
+			} else {
+				$rate_pill = self::pill( 'On', 'good' );
+			}
+			self::list_row( 'Rate limit', $rate_pill );
+			if ( ! empty( $rate['enabled'] ) ) {
+				self::list_row(
+					'Limit',
+					esc_html( sprintf( '%s requests in %s, banned for %s', number_format_i18n( (int) $rate['threshold'] ), self::duration( (int) $rate['window'] ), self::duration( (int) $rate['ban_ttl'] ) ) )
+				);
+			}
+		}
+		self::list_row( 'Allowlist', esc_html( sprintf( '%s entr%s never blocked', number_format_i18n( count( $allow ) ), 1 === count( $allow ) ? 'y' : 'ies' ) ) );
+		echo '</ul>';
+		if ( ! empty( $allow ) ) {
+			echo '<p class="description">';
+			foreach ( array_slice( $allow, 0, 8 ) as $entry ) {
+				echo '<code class="tfwp-code">' . esc_html( $entry ) . '</code> ';
+			}
+			if ( count( $allow ) > 8 ) {
+				echo esc_html( sprintf( 'and %d more', count( $allow ) - 8 ) );
+			}
+			echo '</p>';
+		}
+		if ( ! empty( $blocked ) && TFWP_Country::SCOPE_SITE === TFWP_Country::scope() && ! TFWP_Country::covers_every_request() ) {
+			echo '<p class="description">The country rule is set to the whole site, but nothing tells the plugin a visitor\'s country outside the login paths. Choose Cloudflare or your web server as the source under Settings.</p>';
+		}
+		if ( ! empty( $blocked ) && TFWP_Country::covers_every_request() && '' === TFWP_Country::from_server() ) {
+			echo '<p class="description"><strong>' . esc_html( sprintf( 'This request carried no country in %s.', $country_source['name'] ) ) . '</strong> If that is true for visitors too, the rule is not blocking anyone.</p>';
+		}
+		echo '<div class="tfwp-actions" style="margin-top:14px"><a class="button" href="' . esc_url( $settings_url ) . '">Edit rules in Settings</a></div>';
+		self::card_close();
+
+		echo '</div>';
+
+		// Tools.
+		self::card_open( 'Tools' );
+		echo '<div class="tfwp-tools">';
+
+		echo '<form class="tfwp-tool" method="post" action="' . esc_url( self::page_url( self::MENU_SLUG ) ) . '">';
+		wp_nonce_field( self::NONCE . '_test_ip' );
+		echo '<input type="hidden" name="tfwp_action" value="test_ip" />';
+		echo '<label for="tfwp_ip_test">Test an address</label>';
+		echo '<div class="tfwp-row"><input type="text" id="tfwp_ip_test" name="tfwp_ip" value="" placeholder="203.0.113.10" />';
+		submit_button( 'Check', 'secondary', 'submit', false );
+		echo '</div><p class="description">Answers "would this visitor be blocked, and why" without changing anything. Signed-in administrators are never blocked.</p>';
+		echo '</form>';
+
+		echo '<form class="tfwp-tool" method="post" action="' . esc_url( self::page_url( self::MENU_SLUG ) ) . '">';
+		wp_nonce_field( self::NONCE . '_ban' );
+		echo '<input type="hidden" name="tfwp_action" value="ban" />';
+		echo '<label for="tfwp_ip_ban">Block an address</label>';
+		echo '<div class="tfwp-row"><input type="text" id="tfwp_ip_ban" name="tfwp_ip" value="" placeholder="203.0.113.10" />';
+		echo '<input type="number" name="tfwp_days" value="7" min="1" max="365" step="1" title="Days" aria-label="Days" /> <span>days</span>';
+		echo '<input type="text" name="tfwp_reason" value="" placeholder="Reason (optional)" />';
+		submit_button( 'Block', 'secondary', 'submit', false );
+		echo '</div><p class="description">Bans that address on this site, even in monitor mode, and queues a report to Threatfeed. Allowlisted and private addresses are refused.</p>';
+		echo '</form>';
+
+		echo '</div>';
+		self::card_close();
+
+		self::section_bans();
+	}
+
+	/**
+	 * @param string $label
+	 * @param string $value Already-escaped markup.
+	 */
+	private static function list_row( $label, $value ) {
+		echo '<li><span class="tfwp-list-label">' . esc_html( $label ) . '</span><span class="tfwp-list-value">' . $value . '</span></li>'; // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped -- callers escape.
+	}
+
+	private static function section_bans() {
+		$bans      = TFWP_Jail_Manager::recent_bans( 25 );
+		$enforcing = TFWP_Settings::is_enforcing();
+		$counts    = TFWP_Jail_Manager::counts();
+
+		self::card_open( 'Banned addresses', sprintf( '%s in force', number_format_i18n( (int) $counts['bans_active'] ) ), true );
+
+		if ( empty( $bans ) ) {
+			self::empty_state(
+				'shield',
+				$enforcing
+					? 'Nothing has been banned yet.'
+					: 'Empty, and that is usually correct: in monitor mode a jail does not ban. The activity log shows what would have been banned.'
+			);
+			self::card_close();
+			return;
+		}
+
+		echo '<table class="tfwp-table"><thead><tr>'
+			. '<th>Address</th><th>Jail</th><th>Reason</th><th class="is-num">Strikes</th><th>Banned</th><th>Expires</th><th></th>'
+			. '</tr></thead><tbody>';
+
+		foreach ( $bans as $ban ) {
+			echo '<tr>';
+			echo '<td><code>' . esc_html( TFWP_IP::label( (string) $ban['ip_text'] ) ) . '</code></td>';
+			echo '<td>' . esc_html( (string) $ban['jail'] ) . '</td>';
+			echo '<td>' . esc_html( (string) $ban['reason'] ) . '</td>';
+			echo '<td class="is-num">' . esc_html( number_format_i18n( (int) $ban['strikes'] ) ) . '</td>';
+			echo '<td>' . esc_html( self::ago( (int) $ban['created_at'] ) ) . '</td>';
+			echo '<td>' . ( empty( $ban['active'] ) ? self::pill( 'Lapsed' ) : esc_html( 'in ' . self::duration( (int) $ban['expires_in'] ) ) ) . '</td>'; // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped -- pill() escapes.
+			echo '<td>';
+			self::action_button( 'unban', 'Unban', 'small', array( 'tfwp_ip' => (string) $ban['ip_text'] ) );
+			echo '</td></tr>';
+		}
+
+		echo '</tbody></table>';
+		self::card_close( 'Unbanning also clears the address\'s recorded hits and its strike count, so it does not walk straight back into the same threshold.' );
+	}
+
+	/* ----------------------------------------------------------------- login */
+
+	private static function tab_login() {
+		$settings_url = admin_url( 'admin.php?page=' . self::SETTINGS_SLUG );
+		$enrolled     = TFWP_Login::enrolled_count();
+		// count_users() walks every role and is slow on a large site.
+		if ( function_exists( 'get_user_count' ) ) {
+			$total = (int) get_user_count();
+		} else {
+			$users = count_users();
+			$total = isset( $users['total_users'] ) ? (int) $users['total_users'] : 0;
+		}
+
+		echo '<div class="tfwp-grid">';
+
+		self::card_open( 'Two-factor login codes' );
+		echo '<ul class="tfwp-list">';
+		self::list_row( 'Status', $enrolled > 0 ? self::pill( 'In use', 'good' ) : self::pill( 'Not in use' ) );
+		self::list_row( 'Users enrolled', esc_html( sprintf( '%s of %s', number_format_i18n( $enrolled ), number_format_i18n( $total ) ) ) );
+		if ( defined( 'TFWP_DISABLE_2FA' ) && TFWP_DISABLE_2FA ) {
+			self::list_row( 'Override', self::pill( 'TFWP_DISABLE_2FA is set', 'bad' ) );
+		}
+		echo '</ul>';
+		echo '<p class="description">Each user switches it on for their own account under Users &rarr; Profile, with any authenticator app. The Users list has a column showing who has.</p>';
+		echo '<div class="tfwp-actions" style="margin-top:14px">';
+		echo '<a class="button" href="' . esc_url( admin_url( 'profile.php#tfwp-2fa' ) ) . '">Set up my own</a>';
+		echo '<a class="button" href="' . esc_url( admin_url( 'users.php' ) ) . '">See who has it</a>';
+		echo '</div>';
+		self::card_close();
+
+		self::card_open( 'Login form' );
+		echo '<ul class="tfwp-list">';
+		if ( TFWP_Login::challenge_enabled() ) {
+			$challenge = self::pill( 'On', 'good' );
+		} elseif ( TFWP_Settings::get( 'login_challenge', 0 ) ) {
+			$challenge = self::pill( 'Ticked, keys missing', 'warn' );
+		} else {
+			$challenge = self::pill( 'Off' );
+		}
+		self::list_row( 'Login challenge (Turnstile)', $challenge );
+		self::list_row( 'Same message for any failed login', TFWP_Settings::get( 'login_plain_errors', 1 ) ? self::pill( 'On', 'good' ) : self::pill( 'Off' ) );
+		self::list_row( 'Show attempts left', TFWP_Settings::get( 'login_attempts_notice', 1 ) ? self::pill( 'On', 'good' ) : self::pill( 'Off' ) );
+		echo '</ul>';
+		echo '<p class="description">The challenge needs TFWP_TURNSTILE_SITE_KEY and TFWP_TURNSTILE_SECRET in wp-config.php. If Cloudflare cannot be reached, logins are allowed.</p>';
+		echo '<div class="tfwp-actions" style="margin-top:14px"><a class="button" href="' . esc_url( $settings_url ) . '">Change in Settings</a></div>';
+		self::card_close();
+
+		echo '</div>';
+
+		self::section_jails();
+	}
+
+	private static function section_jails() {
+		$activity = TFWP_Jail_Manager::activity( DAY_IN_SECONDS );
+		$counts   = TFWP_Jail_Manager::counts();
+		$jails    = TFWP_Jail_Manager::jails();
+
+		self::card_open(
+			'Jails',
+			sprintf(
+				'Last 24 hours: %s hits, %s bans',
+				number_format_i18n( (int) $counts['events_24h'] ),
+				number_format_i18n( (int) $counts['bans_24h'] )
+			),
+			true
+		);
+
+		echo '<table class="tfwp-table"><thead><tr>'
+			. '<th>Jail</th><th>State</th><th>Bans after</th><th>Ban lasts</th>'
+			. '<th class="is-num">Hits</th><th class="is-num">Addresses</th><th class="is-num">Bans</th><th>Last seen</th>'
+			. '</tr></thead><tbody>';
+
+		foreach ( $activity as $name => $row ) {
+			if ( empty( $row['enabled'] ) ) {
+				$state = self::pill( 'Off' );
+			} elseif ( empty( $row['enforces'] ) ) {
+				$state = self::pill( 'Monitoring', 'warn' );
+			} else {
+				$state = self::pill( 'Enforcing', 'good' );
+			}
+
+			echo '<tr>';
+			echo '<td><div class="tfwp-jail-name">' . esc_html( (string) $row['label'] ) . '</div>';
+			if ( isset( $jails[ $name ] ) && '' !== $jails[ $name ]->description() ) {
+				echo '<div class="tfwp-jail-desc">' . esc_html( $jails[ $name ]->description() ) . '</div>';
+			}
+			echo '</td>';
+			echo '<td>' . $state . '</td>'; // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped -- pill() escapes.
+			echo '<td>' . esc_html( sprintf( '%s in %s', number_format_i18n( (int) $row['threshold'] ), self::duration( (int) $row['window'] ) ) ) . '</td>';
+			echo '<td>' . esc_html( self::duration( (int) $row['ban_ttl'] ) ) . '</td>';
+			echo '<td class="is-num">' . esc_html( number_format_i18n( (int) $row['hits'] ) ) . '</td>';
+			echo '<td class="is-num">' . esc_html( number_format_i18n( (int) $row['addresses'] ) ) . '</td>';
+			echo '<td class="is-num">' . esc_html( number_format_i18n( (int) $row['bans'] ) ) . '</td>';
+			echo '<td>' . esc_html( (int) $row['last_seen'] > 0 ? self::ago( (int) $row['last_seen'] ) : 'never' ) . '</td>';
+			echo '</tr>';
+		}
+
+		echo '</tbody></table>';
+		self::card_close( 'A jail counts one kind of attack per address and bans the address when the count passes its threshold. Thresholds and ban lengths are under Settings.' );
+	}
+
+	/* -------------------------------------------------------- vulnerabilities */
+
+	private static function section_vulnerabilities() {
+		if ( ! TFWP_Settings::get( 'vuln_check', 1 ) ) {
+			self::card_open( 'Known vulnerabilities' );
+			self::empty_state( 'hidden', 'The daily check is switched off under Settings.' );
+			self::card_close();
 			return;
 		}
 
 		$state    = TFWP_Vulnerabilities::state();
 		$findings = TFWP_Vulnerabilities::findings();
+		$checked  = (int) $state['checked_at'];
 
-		if ( (int) $state['checked_at'] < 1 ) {
-			echo '<p>Not checked yet. ' . esc_html( '' !== (string) $state['error'] ? 'Last attempt: ' . $state['error'] : 'The first check runs within a few minutes of activation.' ) . '</p>';
+		self::card_open( 'Known vulnerabilities', $checked > 0 ? 'Checked ' . self::ago( $checked ) : 'Not checked yet', true );
+
+		if ( $checked < 1 ) {
+			self::empty_state( 'clock', '' !== (string) $state['error'] ? 'Not checked yet. Last attempt: ' . $state['error'] : 'Not checked yet. The first check runs shortly after the plugin is installed or updated.' );
 		} elseif ( empty( $findings ) ) {
-			echo '<p><strong>None known.</strong> ' . esc_html( sprintf( 'WordPress, %d plugins and themes were checked %s.', max( 0, (int) $state['checked'] - 1 ), self::when( (int) $state['checked_at'] ) ) ) . '</p>';
+			self::empty_state( 'yes-alt', sprintf( 'None known. WordPress and %d plugins and themes were checked.', max( 0, (int) $state['checked'] - 1 ) ) );
 		} else {
-			echo '<table class="widefat striped" style="max-width:980px"><thead><tr><th>Installed</th><th>Version</th><th>Severity</th><th>What</th><th>Do this</th></tr></thead><tbody>';
+			$tones = array(
+				'critical' => 'bad',
+				'high'     => 'bad',
+				'medium'   => 'warn',
+			);
+			echo '<table class="tfwp-table"><thead><tr><th>Installed</th><th>Version</th><th>Severity</th><th>What</th><th>Do this</th></tr></thead><tbody>';
 			foreach ( $findings as $row ) {
 				$what = '' !== $row['title'] ? $row['title'] : 'Known vulnerability';
 				if ( $row['count'] > 1 ) {
 					$what .= sprintf( ' (and %d more)', $row['count'] - 1 );
 				}
-				$fix = $row['unfixed'] ? 'No fix published. Consider removing it.' : ( '' !== $row['fixed_in'] ? 'Update to ' . $row['fixed_in'] . ' or later.' : 'Update to the latest version.' );
+				$fix      = $row['unfixed'] ? 'No fix published. Consider removing it.' : ( '' !== $row['fixed_in'] ? 'Update to ' . $row['fixed_in'] . ' or later.' : 'Update to the latest version.' );
+				$severity = strtolower( (string) $row['severity'] );
 				printf(
-					'<tr><td>%s</td><td>%s</td><td><strong>%s</strong></td><td>%s%s</td><td>%s</td></tr>',
+					'<tr><td><strong>%s</strong></td><td>%s</td><td>%s</td><td>%s%s</td><td>%s</td></tr>',
 					esc_html( 'core' === $row['kind'] ? 'WordPress' : ucfirst( $row['kind'] ) . ': ' . $row['slug'] ),
 					esc_html( $row['version'] ),
-					esc_html( ucfirst( $row['severity'] ) ),
+					self::pill( ucfirst( (string) $row['severity'] ), isset( $tones[ $severity ] ) ? $tones[ $severity ] : '' ), // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped -- pill() escapes.
 					esc_html( $what ),
 					'' !== $row['link'] ? ' <a href="' . esc_url( $row['link'] ) . '" target="_blank" rel="noopener noreferrer">' . esc_html( '' !== $row['id'] ? $row['id'] : 'details' ) . '</a>' : '',
 					esc_html( $fix )
 				);
 			}
 			echo '</tbody></table>';
-			echo '<p class="description">Checked ' . esc_html( self::when( (int) $state['checked_at'] ) ) . '. An entry disappears as soon as the installed version changes.</p>';
 		}
 
+		echo '<div class="tfwp-pages"><div class="tfwp-actions">';
+		self::action_button( 'vuln_check', 'Check now' );
+		if ( ! empty( $findings ) ) {
+			echo '<a class="button button-primary" href="' . esc_url( admin_url( 'update-core.php' ) ) . '">Go to Updates</a>';
+		}
+		echo '</div>';
 		if ( (int) $state['pending'] > 0 ) {
-			echo '<p class="description">' . esc_html( sprintf( '%d items have not been answered yet and will be asked about again shortly.', (int) $state['pending'] ) ) . '</p>';
+			echo '<span class="description">' . esc_html( sprintf( '%d items have not been answered yet and will be asked about again shortly.', (int) $state['pending'] ) ) . '</span>';
+		}
+		echo '</div>';
+
+		self::card_close( 'Advisories come from the WPVulnerability database, by way of your Threatfeed server. Only the WordPress version and the names and versions of plugins and themes from wordpress.org are sent. A finding disappears as soon as the installed version changes.' );
+	}
+
+	/* --------------------------------------------------------------- activity */
+
+	/**
+	 * How a decision-log action is shown: a tone and the group it filters under.
+	 *
+	 * @return array{0:string,1:string}
+	 */
+	private static function action_kind( $action ) {
+		$action = (string) $action;
+		if ( false !== strpos( $action, 'would' ) ) {
+			return array( 'warn', 'would' );
+		}
+		if ( 'block' === $action || ( false !== strpos( $action, 'ban' ) && false === strpos( $action, 'unban' ) && false === strpos( $action, 'refused' ) ) ) {
+			return array( 'bad', 'blocked' );
+		}
+		if ( false !== strpos( $action, 'skipped' ) || false !== strpos( $action, 'refused' ) || false !== strpos( $action, 'rejected' ) || false !== strpos( $action, 'error' ) || false !== strpos( $action, 'fail' ) ) {
+			return array( 'warn', 'other' );
+		}
+		return array( '', 'other' );
+	}
+
+	private static function section_log() {
+		$all = TFWP_Failsafe::recent( self::LOG_VIEW );
+
+		// Read-only filters on a screen that already requires manage_options.
+		// phpcs:disable WordPress.Security.NonceVerification.Recommended
+		$show  = isset( $_GET['show'] ) ? sanitize_key( wp_unslash( $_GET['show'] ) ) : '';
+		$query = isset( $_GET['q'] ) ? trim( sanitize_text_field( wp_unslash( $_GET['q'] ) ) ) : '';
+		$page  = isset( $_GET['paged'] ) ? max( 1, (int) $_GET['paged'] ) : 1;
+		// phpcs:enable WordPress.Security.NonceVerification.Recommended
+
+		$groups = array(
+			''        => 'Everything',
+			'blocked' => 'Blocked and banned',
+			'would'   => 'Would have blocked',
+			'other'   => 'Everything else',
+		);
+		if ( ! array_key_exists( $show, $groups ) ) {
+			$show = '';
 		}
 
-		echo '<form method="post" action="' . esc_url( self::page_url( self::MENU_SLUG ) ) . '">';
-		wp_nonce_field( self::NONCE . '_vuln_check' );
-		echo '<input type="hidden" name="tfwp_action" value="vuln_check" />';
-		submit_button( 'Check now', 'secondary', 'submit', false );
+		$entries = array();
+		foreach ( $all as $entry ) {
+			$action = isset( $entry['action'] ) ? (string) $entry['action'] : '';
+			$kind   = self::action_kind( $action );
+			if ( '' !== $show && $kind[1] !== $show ) {
+				continue;
+			}
+			if ( '' !== $query ) {
+				$haystack = $action . ' ' . ( isset( $entry['ip'] ) ? (string) $entry['ip'] : '' ) . ' ' . ( isset( $entry['uri'] ) ? (string) $entry['uri'] : '' ) . ' ' . ( isset( $entry['reason'] ) ? (string) $entry['reason'] : '' ) . ' ' . ( isset( $entry['jail'] ) ? (string) $entry['jail'] : '' );
+				if ( false === stripos( $haystack, $query ) ) {
+					continue;
+				}
+			}
+			$entries[] = $entry;
+		}
+
+		$per_page = 50;
+		$total    = count( $entries );
+		$pages    = max( 1, (int) ceil( $total / $per_page ) );
+		$page     = min( $page, $pages );
+		$slice    = array_slice( $entries, ( $page - 1 ) * $per_page, $per_page );
+
+		echo '<section class="tfwp-card is-flush"><header><h2>Activity log</h2><span class="tfwp-card-note">Newest first</span></header>';
+
+		echo '<form class="tfwp-filter" method="get" action="' . esc_url( admin_url( 'admin.php' ) ) . '">';
+		echo '<input type="hidden" name="page" value="' . esc_attr( self::MENU_SLUG ) . '" /><input type="hidden" name="tab" value="activity" />';
+		echo '<label class="screen-reader-text" for="tfwp_log_show">Show</label><select id="tfwp_log_show" name="show">';
+		foreach ( $groups as $key => $label ) {
+			echo '<option value="' . esc_attr( $key ) . '"' . selected( $show, $key, false ) . '>' . esc_html( $label ) . '</option>';
+		}
+		echo '</select>';
+		echo '<label class="screen-reader-text" for="tfwp_log_q">Search</label><input type="search" id="tfwp_log_q" name="q" value="' . esc_attr( $query ) . '" placeholder="Address, path or reason" />';
+		submit_button( 'Filter', 'secondary', '', false );
+		if ( '' !== $show || '' !== $query ) {
+			echo '<a href="' . esc_url( self::tab_url( 'activity' ) ) . '">Clear</a>';
+		}
+		echo '<span class="tfwp-filter-count">' . esc_html( sprintf( '%s of %s entries', number_format_i18n( $total ), number_format_i18n( count( $all ) ) ) ) . '</span>';
 		echo '</form>';
-		echo '<p class="description">Advisories from the WPVulnerability database, by way of your Threatfeed server. Only the WordPress version and the names and versions of plugins and themes from wordpress.org are sent.</p>';
+
+		echo '<div class="tfwp-card-body">';
+
+		if ( empty( $slice ) ) {
+			self::empty_state( 'list-view', empty( $all ) ? 'Nothing recorded yet.' : 'Nothing matches that filter.' );
+		} else {
+			echo '<table class="tfwp-table"><thead><tr><th>When</th><th>Action</th><th>Address</th><th>Why</th><th>Path</th></tr></thead><tbody>';
+
+			foreach ( $slice as $entry ) {
+				$detail = array();
+				foreach ( array( 'reason', 'note', 'jail', 'strikes', 'ttl' ) as $key ) {
+					if ( isset( $entry[ $key ] ) && '' !== (string) $entry[ $key ] ) {
+						$detail[] = ( 'reason' === $key || 'note' === $key )
+							? (string) $entry[ $key ]
+							: $key . '=' . (string) $entry[ $key ];
+					}
+				}
+
+				$action = isset( $entry['action'] ) ? (string) $entry['action'] : '';
+				$kind   = self::action_kind( $action );
+				$time   = isset( $entry['time'] ) ? (int) $entry['time'] : 0;
+				$uri    = isset( $entry['uri'] ) ? (string) $entry['uri'] : '';
+				$mode   = isset( $entry['mode'] ) ? (string) $entry['mode'] : '';
+
+				echo '<tr>';
+				echo '<td><span title="' . esc_attr( $time > 0 ? wp_date( 'Y-m-d H:i:s', $time ) : '' ) . '">' . esc_html( self::ago( $time ) ) . '</span></td>';
+				echo '<td><span class="tfwp-tag' . ( '' !== $kind[0] ? ' is-' . esc_attr( $kind[0] ) : '' ) . '">' . esc_html( $action ) . '</span>';
+				if ( 'monitor' === $mode ) {
+					echo ' <span class="tfwp-status-note">monitor</span>';
+				}
+				echo '</td>';
+				echo '<td><code>' . esc_html( isset( $entry['ip'] ) ? (string) $entry['ip'] : '' ) . '</code></td>';
+				echo '<td>' . esc_html( implode( ' ', $detail ) ) . '</td>';
+				echo '<td><span class="tfwp-path" title="' . esc_attr( $uri ) . '">' . esc_html( $uri ) . '</span></td>';
+				echo '</tr>';
+			}
+
+			echo '</tbody></table>';
+		}
+
+		echo '</div>';
+
+		echo '<div class="tfwp-pages">';
+		self::action_button( 'clear_log', 'Clear log' );
+		if ( $pages > 1 ) {
+			$base = add_query_arg(
+				array_filter(
+					array(
+						'show' => $show,
+						'q'    => $query,
+					),
+					'strlen'
+				),
+				self::tab_url( 'activity' )
+			);
+			echo '<div class="tfwp-actions"><span class="description">' . esc_html( sprintf( 'Page %d of %d', $page, $pages ) ) . '</span> ';
+			if ( $page > 1 ) {
+				echo '<a class="button" href="' . esc_url( add_query_arg( 'paged', $page - 1, $base ) ) . '">&lsaquo; Newer</a>';
+			}
+			if ( $page < $pages ) {
+				echo '<a class="button" href="' . esc_url( add_query_arg( 'paged', $page + 1, $base ) ) . '">Older &rsaquo;</a>';
+			}
+			echo '</div>';
+		}
+		echo '</div>';
+
+		echo '<div class="tfwp-card-foot">' . esc_html( sprintf( 'Shows up to the most recent %s decisions. How many are kept is set under Settings. Hover a time for the exact moment.', number_format_i18n( self::LOG_VIEW ) ) ) . '</div>';
+		echo '</section>';
+	}
+
+	/* ---------------------------------------------------------- documentation */
+
+	/**
+	 * Address of one guide on the Documentation tab.
+	 *
+	 * @param string $page Page key from TFWP_Docs::pages().
+	 * @return string
+	 */
+	public static function docs_url( $page = '' ) {
+		$url = add_query_arg( 'tab', 'docs', admin_url( 'admin.php?page=' . self::MENU_SLUG ) );
+		return ( '' === $page || TFWP_Docs::INDEX === $page ) ? $url : add_query_arg( 'doc', $page, $url );
+	}
+
+	/**
+	 * The guides that ship with the plugin, so they match the version running
+	 * and can be read on a site with no outbound access.
+	 */
+	private static function tab_docs() {
+		// Read-only navigation; nothing is changed by which guide is shown.
+		$page  = TFWP_Docs::clean_page( isset( $_GET['doc'] ) ? sanitize_key( wp_unslash( $_GET['doc'] ) ) : '' ); // phpcs:ignore WordPress.Security.NonceVerification.Recommended
+		$pages = TFWP_Docs::pages();
+		$html  = TFWP_Docs::html( $page, self::docs_url() );
+
+		echo '<div class="tfwp-docs">';
+
+		echo '<nav class="tfwp-docs-nav" aria-label="Guides">';
+		$group = '';
+		foreach ( $pages as $key => $info ) {
+			if ( $info['group'] !== $group ) {
+				if ( '' !== $group ) {
+					echo '</ul>';
+				}
+				$group = $info['group'];
+				echo '<h2>' . esc_html( $group ) . '</h2><ul>';
+			}
+			printf(
+				'<li><a href="%s"%s>%s</a></li>',
+				esc_url( self::docs_url( $key ) ),
+				( $key === $page ) ? ' class="is-current" aria-current="page"' : '',
+				esc_html( $info['title'] )
+			);
+		}
+		echo '</ul></nav>';
+
+		echo '<article class="tfwp-card tfwp-doc"><div class="tfwp-card-body">';
+		if ( '' === $html ) {
+			self::empty_state( 'This guide is missing from the plugin folder. Reinstalling the plugin restores it.' );
+		} else {
+			// Built by TFWP_Docs from files that ship with the plugin; every piece of text is escaped there.
+			echo $html; // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped
+		}
+		echo '</div>';
+		echo '<div class="tfwp-card-foot">' . esc_html( sprintf( 'These guides ship with the plugin and describe version %s.', TFWP_VERSION ) ) . '</div>';
+		echo '</article>';
+
+		echo '</div>';
+	}
+
+	/* ------------------------------------------------------------ diagnostics */
+
+	private static function tab_diagnostics() {
+		self::section_sync();
+		self::section_reports();
+		self::section_updates();
+		self::section_export();
 	}
 
 	private static function section_updates() {
 		$status = TFWP_Updater::status();
 
 		if ( $status['disabled'] ) {
-			$state = 'disabled by TFWP_DISABLE_UPDATES';
+			$state = self::pill( 'Disabled by TFWP_DISABLE_UPDATES', 'warn' );
 		} elseif ( $status['newer'] ) {
-			$state = 'update available';
+			$state = self::pill( 'Update available', 'warn' );
 		} elseif ( '' !== $status['latest'] ) {
-			$state = 'up to date';
+			$state = self::pill( 'Up to date', 'good' );
 		} else {
-			$state = 'GitHub has not been checked yet';
+			$state = self::pill( 'Not checked yet' );
 		}
 
-		$rows = array(
-			'Installed'       => $status['installed'],
-			'GitHub latest'   => ( '' === $status['latest'] ) ? 'unknown' : $status['latest'],
-			'Update state'    => $state,
-			'Release channel' => 'https://github.com/Marzlio/threatfeed-for-wp/releases',
-		);
-
-		echo '<h2>Plugin updates</h2>';
-		self::kv_table( $rows );
+		self::card_open( 'Plugin updates' );
+		echo '<ul class="tfwp-list">';
+		self::list_row( 'State', $state );
+		self::list_row( 'Installed', esc_html( $status['installed'] ) );
+		self::list_row( 'Latest release', esc_html( ( '' === $status['latest'] ) ? 'unknown' : $status['latest'] ) );
+		self::list_row( 'Release channel', '<a href="https://github.com/Marzlio/threatfeed-for-wp/releases" target="_blank" rel="noopener noreferrer">GitHub releases</a>' );
+		echo '</ul>';
 
 		if ( '' !== $status['error'] ) {
 			echo '<p><strong>Last GitHub error:</strong> ' . esc_html( $status['error'] ) . '</p>';
 		}
 
-		echo '<p class="description">Updates come from the public GitHub Release zip, not wordpress.org. A new version appears only after that repo is tagged; a commit on its own is not enough.</p>';
-	}
-
-	private static function section_actions() {
-		echo '<h2>Operations</h2>';
-		echo '<div style="display:flex;flex-wrap:wrap;gap:2em">';
-
-		echo '<form method="post" action="' . esc_url( self::page_url( self::MENU_SLUG ) ) . '">';
-		wp_nonce_field( self::NONCE . '_sync_now' );
-		echo '<input type="hidden" name="tfwp_action" value="sync_now" />';
-		submit_button( 'Sync now', 'primary', 'submit', false );
-		echo '<p class="description">Downloads the feed and rebuilds the blocklist. Ignores the stored ETag.</p>';
-		echo '</form>';
-
-		echo '<form method="post" action="' . esc_url( self::page_url( self::MENU_SLUG ) ) . '">';
-		wp_nonce_field( self::NONCE . '_check_update' );
-		echo '<input type="hidden" name="tfwp_action" value="check_update" />';
-		submit_button( 'Check for plugin update', 'secondary', 'submit', false );
-		echo '<p class="description">Asks GitHub Releases for a newer threatfeed-wp.zip and refreshes the Plugins screen offer. Does not install it.</p>';
-		echo '</form>';
-
-		echo '<form method="post" action="' . esc_url( self::page_url( self::MENU_SLUG ) ) . '">';
-		wp_nonce_field( self::NONCE . '_export_dry' );
-		echo '<input type="hidden" name="tfwp_action" value="export_dry" />';
-		submit_button( 'Export (dry run)', 'secondary', 'submit', false );
-		echo '<p class="description">Counts what each enabled target would receive and previews the first entries. Writes nothing and calls nothing.</p>';
-		echo '</form>';
-
-		echo '<form method="post" action="' . esc_url( self::page_url( self::MENU_SLUG ) ) . '">';
-		wp_nonce_field( self::NONCE . '_test_ip' );
-		echo '<input type="hidden" name="tfwp_action" value="test_ip" />';
-		echo '<label for="tfwp_ip_test">Test an address</label><br />';
-		echo '<input type="text" id="tfwp_ip_test" name="tfwp_ip" value="" placeholder="203.0.113.10" class="regular-text" /> ';
-		submit_button( 'Check', 'secondary', 'submit', false );
-		echo '<p class="description">Answers "would this visitor be blocked, and why" without changing anything. Logged-in administrators are additionally never blocked.</p>';
-		echo '</form>';
-
-		echo '<form method="post" action="' . esc_url( self::page_url( self::MENU_SLUG ) ) . '">';
-		wp_nonce_field( self::NONCE . '_ban' );
-		echo '<input type="hidden" name="tfwp_action" value="ban" />';
-		echo '<label for="tfwp_ip_ban">Block an address</label><br />';
-		echo '<input type="text" id="tfwp_ip_ban" name="tfwp_ip" value="" placeholder="203.0.113.10" class="regular-text" /> ';
-		echo '<input type="number" name="tfwp_days" value="7" min="1" max="365" step="1" style="width:4.5em" title="Days" /> days ';
-		echo '<input type="text" name="tfwp_reason" value="" placeholder="Reason (optional)" class="regular-text" /> ';
-		submit_button( 'Block', 'secondary', 'submit', false );
-		echo '<p class="description">Writes a local ban and 403s that address even in monitor mode. Allowlisted and private addresses are refused. Queues an upstream report as category other.</p>';
-		echo '</form>';
-
+		echo '<div class="tfwp-actions" style="margin-top:14px">';
+		self::action_button( 'check_update', 'Check for an update' );
+		if ( $status['newer'] ) {
+			echo '<a class="button button-primary" href="' . esc_url( admin_url( 'plugins.php' ) ) . '">Go to Plugins</a>';
+		}
 		echo '</div>';
+		self::card_close( 'Updates come from the public GitHub release, not wordpress.org. Checking does not install anything.' );
 	}
 
 	/**
@@ -1140,25 +2084,19 @@ class TFWP_Admin {
 			'Confidence floor'  => (string) TFWP_Settings::min_confidence(),
 			'Live lookups'      => TFWP_Lookup::available() ? 'available' : 'unavailable',
 			'Heartbeat'         => self::heartbeat_summary(),
+			'Background tasks'  => TFWP_Cron::summary(),
 		);
 
-		echo '<h2>Blocklist and sync</h2>';
-		if ( TFWP_Lock::held( 'sync' ) ) {
-			echo '<div class="notice notice-info inline"><p><strong>A sync is running now.</strong> Reload to see the result.</p></div>';
-		}
+		self::card_open( 'Blocklist sync and server contact', '', true );
 		self::kv_table( $rows );
+		echo '</div><div class="tfwp-card-body" style="padding:16px 20px;border-top:1px solid #dcdcde">';
+
+		if ( TFWP_Lock::held( 'sync' ) ) {
+			echo '<p><strong>A sync is running now.</strong> Reload to see the result.</p>';
+		}
 
 		if ( '' !== (string) $state['last_error'] ) {
 			echo '<p><strong>Last error:</strong> ' . esc_html( (string) $state['last_error'] ) . '</p>';
-
-			if ( false !== strpos( (string) $state['last_error'], 'Refused to swap in' ) ) {
-				echo '<form method="post" action="' . esc_url( self::page_url( self::MENU_SLUG ) ) . '">';
-				wp_nonce_field( self::NONCE . '_sync_accept_smaller' );
-				echo '<input type="hidden" name="tfwp_action" value="sync_accept_smaller" />';
-				submit_button( 'Accept smaller feed', 'secondary', 'submit', false );
-				echo '<p class="description">Downloads the feed again and uses it even though it is less than half the size of the stored list. Only do this if you expect the list to have shrunk.</p>';
-				echo '</form>';
-			}
 		}
 
 		foreach ( array( 'feed', 'lookup', 'report' ) as $bucket ) {
@@ -1174,121 +2112,38 @@ class TFWP_Admin {
 			);
 		}
 
-		echo '<p><strong>Background tasks:</strong> ' . esc_html( TFWP_Cron::summary() ) . '</p>';
-
 		if ( defined( 'DISABLE_WP_CRON' ) && DISABLE_WP_CRON ) {
 			echo '<p class="description">WP-Cron is disabled in wp-config.php. A real cron entry should drive these events; if none does, the plugin runs them itself when a visit arrives and they are more than 20 minutes late. See the README.</p>';
 		} elseif ( 0 === (int) wp_next_scheduled( 'tfwp_sync' ) ) {
-			echo '<div class="notice notice-warning inline"><p>No sync is scheduled. Reactivate the plugin, or drive <code>wp tfwp sync</code> from a real cron entry.</p></div>';
-		}
-	}
-
-	private static function section_jails() {
-		$activity = TFWP_Jail_Manager::activity( DAY_IN_SECONDS );
-		$counts   = TFWP_Jail_Manager::counts();
-		$jails    = TFWP_Jail_Manager::jails();
-
-		echo '<h2>Jails, last 24 hours</h2>';
-
-		printf(
-			'<p>%s hits recorded, %s bans in the last 24 hours, %s bans in force, %s rows kept.</p>',
-			esc_html( number_format_i18n( (int) $counts['events_24h'] ) ),
-			esc_html( number_format_i18n( (int) $counts['bans_24h'] ) ),
-			esc_html( number_format_i18n( (int) $counts['bans_active'] ) ),
-			esc_html( number_format_i18n( (int) $counts['bans_stored'] ) )
-		);
-
-		echo '<table class="widefat striped"><thead><tr>'
-			. '<th>Jail</th><th>State</th><th>Threshold</th><th>Window</th><th>Ban</th>'
-			. '<th>Hits</th><th>Weight</th><th>Addresses</th><th>Bans</th><th>Last seen</th>'
-			. '</tr></thead><tbody>';
-
-		foreach ( $activity as $name => $row ) {
-			if ( empty( $row['enabled'] ) ) {
-				$state = 'off';
-			} elseif ( empty( $row['enforces'] ) ) {
-				$state = 'monitoring';
-			} else {
-				$state = 'enforcing';
-			}
-
-			echo '<tr>';
-			echo '<td><strong>' . esc_html( (string) $row['label'] ) . '</strong><br /><code>' . esc_html( (string) $name ) . '</code>';
-			if ( isset( $jails[ $name ] ) && '' !== $jails[ $name ]->description() ) {
-				echo '<br /><span class="description">' . esc_html( $jails[ $name ]->description() ) . '</span>';
-			}
-			echo '</td>';
-			echo '<td>' . esc_html( $state ) . '</td>';
-			echo '<td>' . esc_html( number_format_i18n( (int) $row['threshold'] ) ) . '</td>';
-			echo '<td>' . esc_html( self::duration( (int) $row['window'] ) ) . '</td>';
-			echo '<td>' . esc_html( self::duration( (int) $row['ban_ttl'] ) ) . '</td>';
-			echo '<td>' . esc_html( number_format_i18n( (int) $row['hits'] ) ) . '</td>';
-			echo '<td>' . esc_html( number_format_i18n( (int) $row['weight'] ) ) . '</td>';
-			echo '<td>' . esc_html( number_format_i18n( (int) $row['addresses'] ) ) . '</td>';
-			echo '<td>' . esc_html( number_format_i18n( (int) $row['bans'] ) ) . '</td>';
-			echo '<td>' . esc_html( self::when( (int) $row['last_seen'] ) ) . '</td>';
-			echo '</tr>';
+			echo '<p><strong>No sync is scheduled.</strong> Reactivate the plugin, or drive <code>wp tfwp sync</code> from a real cron entry.</p>';
 		}
 
-		echo '</tbody></table>';
-	}
-
-	private static function section_bans() {
-		$bans      = TFWP_Jail_Manager::recent_bans( 25 );
-		$enforcing = TFWP_Settings::is_enforcing();
-
-		echo '<h2>Recent bans</h2>';
-
-		if ( empty( $bans ) ) {
-			if ( $enforcing ) {
-				echo '<p>Nothing has been banned yet.</p>';
-			} else {
-				echo '<p>Empty, and that is usually correct: in monitor mode jail trips do not write ban rows. '
-					. 'Look for <code>jail_would_ban</code> in the decision log to see what enforcement would have banned. '
-					. 'A manual Block still appears here.</p>';
-			}
-			return;
+		echo '<div class="tfwp-actions" style="margin-top:10px">';
+		self::action_button( 'sync_now', 'Sync now', 'primary' );
+		if ( false !== strpos( (string) $state['last_error'], 'Refused to swap in' ) ) {
+			self::action_button( 'sync_accept_smaller', 'Accept smaller feed' );
 		}
-
-		echo '<table class="widefat striped"><thead><tr>'
-			. '<th>Address</th><th>Jail</th><th>Reason</th><th>Strikes</th><th>Banned</th><th>Expires</th><th></th>'
-			. '</tr></thead><tbody>';
-
-		foreach ( $bans as $ban ) {
-			echo '<tr>';
-			echo '<td><code>' . esc_html( TFWP_IP::label( (string) $ban['ip_text'] ) ) . '</code></td>';
-			echo '<td>' . esc_html( (string) $ban['jail'] ) . '</td>';
-			echo '<td>' . esc_html( (string) $ban['reason'] ) . '</td>';
-			echo '<td>' . esc_html( number_format_i18n( (int) $ban['strikes'] ) ) . '</td>';
-			echo '<td>' . esc_html( self::when( (int) $ban['created_at'] ) ) . '</td>';
-			echo '<td>' . esc_html(
-				empty( $ban['active'] )
-					? 'lapsed'
-					: 'in ' . self::duration( (int) $ban['expires_in'] )
-			) . '</td>';
-			echo '<td><form method="post" action="' . esc_url( self::page_url( self::MENU_SLUG ) ) . '">';
-			wp_nonce_field( self::NONCE . '_unban' );
-			echo '<input type="hidden" name="tfwp_action" value="unban" />';
-			echo '<input type="hidden" name="tfwp_ip" value="' . esc_attr( (string) $ban['ip_text'] ) . '" />';
-			submit_button( 'Unban', 'small', 'submit', false );
-			echo '</form></td>';
-			echo '</tr>';
+		echo '</div>';
+		echo '<p class="description">Sync now downloads the feed and rebuilds the blocklist, ignoring the stored ETag.';
+		if ( false !== strpos( (string) $state['last_error'], 'Refused to swap in' ) ) {
+			echo ' Accept smaller feed uses a download that is less than half the size of the stored list; only do this if you expect the list to have shrunk.';
 		}
+		echo '</p>';
 
-		echo '</tbody></table>';
-		echo '<p class="description">Unbanning also clears the address\'s recorded hits and its strike count, so it does not walk straight back into the same threshold.</p>';
+		self::card_close();
 	}
 
 	private static function section_reports() {
-		$state   = TFWP_Reporter::state();
-		$pending = TFWP_Reporter::pending( 10 );
+		$state      = TFWP_Reporter::state();
+		$pending    = TFWP_Reporter::pending( 10 );
+		$queue_size = TFWP_Reporter::queue_size();
 
-		echo '<h2>Reporting</h2>';
+		self::card_open( 'Reporting attackers to Threatfeed', TFWP_Reporter::is_enabled() ? 'On' : 'Off', true );
 
 		self::kv_table(
 			array(
 				'Enabled'         => TFWP_Reporter::is_enabled() ? 'yes' : 'no',
-				'Queued'          => number_format_i18n( TFWP_Reporter::queue_size() ),
+				'Queued'          => number_format_i18n( $queue_size ),
 				'Last flush'      => self::when( (int) $state['last_run'] ),
 				'Last successful' => self::when( (int) $state['last_success'] ),
 				'Last sent'       => number_format_i18n( (int) $state['last_sent'] ),
@@ -1299,22 +2154,23 @@ class TFWP_Admin {
 			)
 		);
 
+		echo '</div><div class="tfwp-card-body" style="padding:16px 20px;border-top:1px solid #dcdcde">';
+
 		if ( '' !== (string) $state['last_error'] ) {
 			echo '<p><strong>Last error:</strong> ' . esc_html( (string) $state['last_error'] ) . '</p>';
 		}
 
-		$queue_size = TFWP_Reporter::queue_size();
 		if ( $queue_size > 0 ) {
 			$age = TFWP_Reporter::oldest_pending_age();
-			echo '<div class="notice notice-warning inline"><p>'
+			echo '<p><strong>'
 				. esc_html(
 					sprintf(
-						'%d address(es) waiting to be reported%s. Use Send queued now if WP-Cron is slow.',
+						'%d address(es) waiting to be reported%s.',
 						$queue_size,
 						null === $age ? '' : ' (oldest ' . self::duration( $age ) . ')'
 					)
 				)
-				. '</p></div>';
+				. '</strong> Use Send queued now if the scheduler is slow.</p>';
 		}
 
 		if ( defined( 'DISABLE_WP_CRON' ) && DISABLE_WP_CRON ) {
@@ -1324,30 +2180,29 @@ class TFWP_Admin {
 		// A flush that sent rows the API then threw away looks like success
 		// everywhere else, and the queue rows are already gone.
 		if ( (int) $state['last_rejected'] > 0 ) {
-			echo '<div class="notice notice-warning inline"><p>'
+			echo '<p>'
 				. esc_html(
 					sprintf(
-						'The last flush had %d address(es) rejected upstream. The API refuses private, reserved and protected addresses, so this usually means visitors are resolving to a proxy address rather than their own: check TFWP_TRUSTED_PROXIES. Look for report_rejected in the decision log for the exact reason.',
+						'The last flush had %d address(es) rejected upstream. The API refuses private, reserved and protected addresses, so this usually means visitors are resolving to a proxy address rather than their own: check TFWP_TRUSTED_PROXIES. Look for report_rejected in the activity log for the exact reason.',
 						(int) $state['last_rejected']
 					)
 				)
-				. '</p></div>';
+				. '</p>';
 		}
 
-		echo '<p class="description">Reporting is independent of enforcement: a site in monitor mode is still a useful sensor, and it takes two sites agreeing for an address to reach the shared feed.</p>';
+		echo '<p class="description">Only a ban is reported; hits that stay under a jail\'s threshold send nothing. Reporting is independent of enforcement: a site in monitor mode is still a useful sensor, and it takes two sites agreeing for an address to reach the shared feed.</p>';
 
 		if ( empty( $pending ) ) {
+			self::card_close();
 			return;
 		}
 
-		echo '<form method="post" action="' . esc_url( self::page_url( self::MENU_SLUG ) ) . '" style="margin:0.5em 0">';
-		wp_nonce_field( self::NONCE . '_report_flush' );
-		echo '<input type="hidden" name="tfwp_action" value="report_flush" />';
-		submit_button( 'Send queued now', 'secondary', 'submit', false );
-		echo ' <span class="description">Does not wait for cron.</span>';
-		echo '</form>';
+		echo '<div class="tfwp-actions" style="margin-top:10px">';
+		self::action_button( 'report_flush', 'Send queued now' );
+		echo '<span class="description">Does not wait for the scheduler.</span></div>';
+		echo '</div><div class="tfwp-card-body" style="border-top:1px solid #dcdcde">';
 
-		echo '<table class="widefat striped"><thead><tr><th>Address</th><th>Category</th><th>Reason</th><th>Queued</th><th>Status</th><th></th></tr></thead><tbody>';
+		echo '<table class="tfwp-table"><thead><tr><th>Address</th><th>Category</th><th>Reason</th><th>Queued</th><th>Status</th><th></th></tr></thead><tbody>';
 		foreach ( $pending as $row ) {
 			$ip     = (string) $row['ip_text'];
 			$banned = (bool) TFWP_Store::local_ban( $ip );
@@ -1357,69 +2212,67 @@ class TFWP_Admin {
 			echo '<td><code>' . esc_html( $ip ) . '</code></td>';
 			echo '<td>' . esc_html( (string) $row['category'] ) . '</td>';
 			echo '<td>' . esc_html( (string) $row['reason'] ) . '</td>';
-			echo '<td>' . esc_html( self::when( (int) $row['created_at'] ) ) . '</td>';
-			echo '<td>' . esc_html( $sent ? 'Sent ' . self::when( (int) $row['sent_at'] ) : 'Queued' ) . '</td>';
+			echo '<td>' . esc_html( self::ago( (int) $row['created_at'] ) ) . '</td>';
+			echo '<td>' . ( $sent ? self::pill( 'Sent ' . self::ago( (int) $row['sent_at'] ), 'good' ) : self::pill( 'Queued', 'warn' ) ) . '</td>'; // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped -- pill() escapes.
 			echo '<td style="white-space:nowrap">';
 
 			if ( ! $sent ) {
-				echo '<form method="post" action="' . esc_url( self::page_url( self::MENU_SLUG ) ) . '" style="display:inline">';
-				wp_nonce_field( self::NONCE . '_report_now' );
-				echo '<input type="hidden" name="tfwp_action" value="report_now" />';
-				echo '<input type="hidden" name="tfwp_id" value="' . esc_attr( (string) (int) $row['id'] ) . '" />';
-				submit_button( 'Report', 'small', 'submit', false );
-				echo '</form> ';
+				self::action_button( 'report_now', 'Report', 'small', array( 'tfwp_id' => (int) $row['id'] ) );
+				echo ' ';
 			}
 
-			echo '<form method="post" action="' . esc_url( self::page_url( self::MENU_SLUG ) ) . '" style="display:inline">';
-			wp_nonce_field( self::NONCE . '_clear_report' );
-			echo '<input type="hidden" name="tfwp_action" value="clear_report" />';
-			echo '<input type="hidden" name="tfwp_id" value="' . esc_attr( (string) (int) $row['id'] ) . '" />';
-			submit_button( 'Clear', 'small', 'submit', false );
-			echo '</form> ';
+			self::action_button( 'clear_report', 'Clear', 'small', array( 'tfwp_id' => (int) $row['id'] ) );
+			echo ' ';
 
 			if ( $banned ) {
-				echo '<form method="post" action="' . esc_url( self::page_url( self::MENU_SLUG ) ) . '" style="display:inline">';
-				wp_nonce_field( self::NONCE . '_unban' );
-				echo '<input type="hidden" name="tfwp_action" value="unban" />';
-				echo '<input type="hidden" name="tfwp_ip" value="' . esc_attr( $ip ) . '" />';
-				submit_button( 'Unblock', 'small', 'submit', false );
-				echo '</form>';
+				self::action_button( 'unban', 'Unblock', 'small', array( 'tfwp_ip' => $ip ) );
 			} else {
-				echo '<form method="post" action="' . esc_url( self::page_url( self::MENU_SLUG ) ) . '" style="display:inline">';
-				wp_nonce_field( self::NONCE . '_ban' );
-				echo '<input type="hidden" name="tfwp_action" value="ban" />';
-				echo '<input type="hidden" name="tfwp_ip" value="' . esc_attr( $ip ) . '" />';
-				echo '<input type="hidden" name="tfwp_days" value="7" />';
-				echo '<input type="hidden" name="tfwp_queued" value="1" />';
-				echo '<input type="hidden" name="tfwp_reason" value="' . esc_attr( (string) $row['reason'] ) . '" />';
-				submit_button( 'Block', 'small', 'submit', false );
-				echo '</form>';
+				self::action_button(
+					'ban',
+					'Block',
+					'small',
+					array(
+						'tfwp_ip'     => $ip,
+						'tfwp_days'   => 7,
+						'tfwp_queued' => 1,
+						'tfwp_reason' => (string) $row['reason'],
+					)
+				);
 			}
 
 			echo '</td>';
 			echo '</tr>';
 		}
 		echo '</tbody></table>';
-		echo '<p class="description">Report sends that row upstream and keeps it as Sent so you can still Block or Unblock. Cron still sends queued rows and then removes them. Clear drops the row on this site; if it was already Sent, Reject it on Threatfeed to delete the claim.</p>';
+		self::card_close( 'Report sends that row upstream and keeps it as Sent so you can still Block or Unblock. The scheduler still sends queued rows and then removes them. Clear drops the row on this site; if it was already Sent, reject it on Threatfeed to delete the claim.' );
 	}
 
 	private static function section_export() {
 		$enabled = TFWP_Export::targets();
 
-		echo '<h2>Edge export</h2>';
+		echo '<details class="tfwp-card tfwp-details"' . ( empty( $enabled ) ? '' : ' open' ) . '>';
+		echo '<summary>Edge export <span class="tfwp-card-note">' . esc_html( empty( $enabled ) ? 'Not in use' : 'In use: ' . implode( ', ', $enabled ) ) . '</span></summary>';
+		echo '<div class="tfwp-card-body">';
 
 		if ( empty( $enabled ) ) {
-			echo '<p>Off. No target is enabled, which is the default: the plugin blocks in PHP and nothing is pushed to the edge. '
+			echo '<p>No target is enabled, which is the default: the plugin blocks in PHP and nothing is pushed to the edge. '
 				. 'Turn a target on under Settings if you want nginx or Cloudflare to drop this traffic before it reaches WordPress.</p>';
+		} else {
+			echo '<p>Scheduled export: ' . esc_html( self::when( (int) wp_next_scheduled( TFWP_Export::CRON_HOOK ) ) ) . '</p>';
 		}
 
-		echo '<p>Scheduled export: ' . esc_html( self::when( (int) wp_next_scheduled( TFWP_Export::CRON_HOOK ) ) ) . '</p>';
+		echo '<div class="tfwp-actions">';
+		self::action_button( 'export_dry', 'Export (dry run)' );
+		echo '<span class="description">Counts what each enabled target would receive and previews the first entries. Writes nothing and calls nothing.</span></div>';
 
 		foreach ( array( TFWP_Export::TARGET_NGINX, TFWP_Export::TARGET_CLOUDFLARE ) as $target ) {
-			$status = TFWP_Export::status( $target );
-			$on     = in_array( $target, $enabled, true );
+			if ( ! in_array( $target, $enabled, true ) ) {
+				continue;
+			}
 
-			echo '<h3>' . esc_html( $target ) . ' <span class="description">' . esc_html( $on ? 'enabled' : 'disabled' ) . '</span></h3>';
+			$status = TFWP_Export::status( $target );
+
+			echo '<h3>' . esc_html( $target ) . '</h3>';
 
 			$rows = array(
 				'Last run'  => self::when( (int) $status['last_run'] ),
@@ -1449,56 +2302,16 @@ class TFWP_Admin {
 			} else {
 				$missing = TFWP_Export::cloudflare_missing();
 				if ( ! empty( $missing ) ) {
-					echo '<div class="notice notice-warning inline"><p>Not configured: define '
-						. esc_html( implode( ', ', $missing ) ) . ' in wp-config.php. The list and the rule that uses it must already exist in Cloudflare; this only replaces items.</p></div>';
+					echo '<p><strong>Not configured:</strong> define '
+						. esc_html( implode( ', ', $missing ) ) . ' in wp-config.php. The list and the rule that uses it must already exist in Cloudflare; this only replaces items.</p>';
 				} else {
 					echo '<p class="description">Cloudflare applies bulk list replacements asynchronously, so a successful run means "accepted", not "live". '
 						. 'Use <code>wp tfwp export-status --target=cloudflare</code> to ask what became of the operation above.</p>';
 				}
 			}
 		}
-	}
 
-	private static function section_log() {
-		$entries = TFWP_Failsafe::recent( 50 );
-
-		echo '<h2>Decision log</h2>';
-		echo '<p class="description">The last ' . esc_html( (string) TFWP_Failsafe::LOG_MAX ) . ' decisions, newest first. Kept in one bounded option, so it is a debugging aid rather than an audit trail.</p>';
-
-		if ( empty( $entries ) ) {
-			echo '<p>Nothing recorded yet.</p>';
-			return;
-		}
-
-		echo '<table class="widefat striped"><thead><tr><th>When</th><th>Action</th><th>Mode</th><th>Address</th><th>Detail</th><th>Path</th></tr></thead><tbody>';
-
-		foreach ( $entries as $entry ) {
-			$detail = array();
-			foreach ( array( 'reason', 'note', 'jail', 'source', 'strikes', 'ttl' ) as $key ) {
-				if ( isset( $entry[ $key ] ) && '' !== (string) $entry[ $key ] ) {
-					$detail[] = ( 'reason' === $key || 'note' === $key )
-						? (string) $entry[ $key ]
-						: $key . '=' . (string) $entry[ $key ];
-				}
-			}
-
-			echo '<tr>';
-			echo '<td>' . esc_html( self::when( isset( $entry['time'] ) ? (int) $entry['time'] : 0 ) ) . '</td>';
-			echo '<td><code>' . esc_html( isset( $entry['action'] ) ? (string) $entry['action'] : '' ) . '</code></td>';
-			echo '<td>' . esc_html( isset( $entry['mode'] ) ? (string) $entry['mode'] : '' ) . '</td>';
-			echo '<td><code>' . esc_html( isset( $entry['ip'] ) ? (string) $entry['ip'] : '' ) . '</code></td>';
-			echo '<td>' . esc_html( implode( ' ', $detail ) ) . '</td>';
-			echo '<td>' . esc_html( isset( $entry['uri'] ) ? (string) $entry['uri'] : '' ) . '</td>';
-			echo '</tr>';
-		}
-
-		echo '</tbody></table>';
-
-		echo '<form method="post" action="' . esc_url( self::page_url( self::MENU_SLUG ) ) . '">';
-		wp_nonce_field( self::NONCE . '_clear_log' );
-		echo '<input type="hidden" name="tfwp_action" value="clear_log" />';
-		submit_button( 'Clear log', 'secondary', 'submit', false );
-		echo '</form>';
+		echo '</div></details>';
 	}
 
 	/* ------------------------------------------------------- settings screen */
@@ -1510,13 +2323,15 @@ class TFWP_Admin {
 
 		$settings = TFWP_Settings::all();
 
-		echo '<div class="wrap">';
-		echo '<h1>Threatfeed settings</h1>';
+		echo '<div class="wrap tfwp tfwp-settings">';
+		self::header( 'settings' );
 
 		self::render_result();
+		self::attention_line();
 
-		echo '<p>Credentials, the trusted-proxy list and the kill switch live in <code>wp-config.php</code> rather than here, '
-			. 'so a database compromise cannot repoint this plugin at somebody else\'s API or turn enforcement on. See the README for the full constant list.</p>';
+		echo '<section class="tfwp-card"><div class="tfwp-card-body">';
+		echo '<p class="description">Credentials, the trusted-proxy list and the kill switch live in <code>wp-config.php</code> rather than here, '
+			. 'so a database compromise cannot repoint this plugin at somebody else\'s API or turn enforcement on. See the <a href="' . esc_url( self::docs_url( 'configuration' ) ) . '">configuration reference</a> for the full list.</p>';
 
 		echo '<form method="post" action="' . esc_url( self::page_url( self::SETTINGS_SLUG ) ) . '">';
 		wp_nonce_field( self::NONCE . '_save_settings' );
@@ -1635,15 +2450,21 @@ class TFWP_Admin {
 		self::settings_jails();
 		self::settings_export();
 
-		submit_button( 'Save settings' );
+		echo '<div class="tfwp-savebar">';
+		submit_button( 'Save settings', 'primary', 'submit', false );
+		echo '<span class="description">Applies to every section on this page.</span></div>';
 		echo '</form>';
+		echo '</div></section>';
 
+		self::card_open( 'Summary email' );
 		echo '<form method="post" action="' . esc_url( self::page_url( self::SETTINGS_SLUG ) ) . '">';
 		wp_nonce_field( self::NONCE . '_send_summary' );
 		echo '<input type="hidden" name="tfwp_action" value="send_summary" />';
 		submit_button( 'Send me the summary email now', 'secondary', 'submit', false );
 		echo '<p class="description">Sends this week\'s summary once, whether or not the weekly email is switched on.</p>';
 		echo '</form>';
+		self::card_close();
+
 		echo '</div>';
 	}
 
@@ -1679,12 +2500,64 @@ class TFWP_Admin {
 
 	private static function settings_countries() {
 		$blocked = TFWP_Country::blocked();
-		$header  = ( defined( 'TFWP_COUNTRY_HEADER' ) && TFWP_COUNTRY_HEADER ) ? (string) TFWP_COUNTRY_HEADER : '';
+		$source  = TFWP_Country::source();
+		$custom  = TFWP_Country::clean_name( (string) TFWP_Settings::get( 'country_header', TFWP_Country::DEFAULT_VARIABLE ) );
+		if ( '' === $custom ) {
+			$custom = TFWP_Country::DEFAULT_VARIABLE;
+		}
+		if ( $source['locked'] && TFWP_Country::SOURCE_SERVER === $source['kind'] ) {
+			$custom = $source['name'];
+		}
+
+		// What this very request carries, so the choice can be made on evidence.
+		$seen_cf     = TFWP_Country::read( TFWP_Country::CLOUDFLARE_HEADER );
+		$seen_custom = TFWP_Country::read( $custom );
+		$disabled    = $source['locked'] ? ' disabled="disabled"' : '';
 
 		echo '<h2>Country rule</h2>';
 		echo '<table class="form-table" role="presentation"><tbody>';
 
 		self::row_text( 'Turn away these countries', 'tfwp_blocked_countries', implode( ', ', $blocked ), 'Two-letter country codes separated by commas, for example: CN, RU, KP. Empty switches the rule off. Your own country is refused. An address whose country is not known is never blocked by this rule.' );
+
+		echo '<tr><th scope="row">Where the country comes from</th><td><fieldset><legend class="screen-reader-text">Where the country comes from</legend>';
+
+		$options = array(
+			TFWP_Country::SOURCE_THREATFEED => array(
+				'Threatfeed server',
+				'Works on any site with nothing to set up. The country is only known for logins, XML-RPC and REST writes, so the rule cannot cover ordinary page views.',
+				'',
+			),
+			TFWP_Country::SOURCE_CLOUDFLARE => array(
+				'Cloudflare',
+				'For a site proxied through Cloudflare, which states the country on every request in the CF-IPCountry header. Covers every request.',
+				'' !== $seen_cf ? 'Seen on this request: ' . $seen_cf : 'Not seen on this request',
+			),
+			TFWP_Country::SOURCE_SERVER     => array(
+				'My web server',
+				'For nginx or Apache with a GeoIP module that sets a server variable or a header. Covers every request.',
+				'' !== $seen_custom ? 'Seen on this request: ' . $seen_custom : 'Not seen on this request',
+			),
+		);
+
+		foreach ( $options as $kind => $option ) {
+			echo '<p style="margin:0 0 10px"><label><input type="radio" name="tfwp_country_source" value="' . esc_attr( $kind ) . '"' . checked( $source['kind'], $kind, false ) . $disabled . ' /> <strong>' . esc_html( $option[0] ) . '</strong></label>'; // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped -- $disabled is a fixed string.
+			if ( '' !== $option[2] ) {
+				echo ' ' . self::pill( $option[2], ( 0 === strpos( $option[2], 'Seen' ) ) ? 'good' : '' ); // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped -- pill() escapes.
+			}
+			echo '<br /><span class="description">' . esc_html( $option[1] ) . '</span>';
+			if ( TFWP_Country::SOURCE_SERVER === $kind ) {
+				echo '<br /><label for="tfwp_country_header" class="description">Variable or header name</label> <input type="text" id="tfwp_country_header" name="tfwp_country_header" value="' . esc_attr( $custom ) . '" class="regular-text code" style="max-width:16em"' . $disabled . ' />'; // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped -- $disabled is a fixed string.
+			}
+			echo '</p>';
+		}
+
+		if ( $source['locked'] ) {
+			echo '<p class="description"><strong>' . esc_html( sprintf( 'TFWP_COUNTRY_HEADER is set to %s in wp-config.php and decides this. Remove it to choose here.', $source['name'] ) ) . '</strong></p>';
+		} else {
+			echo '<p class="description">Only choose Cloudflare or your web server if visitors cannot reach the site any other way: the country is believed as stated, so a visitor who reaches the server directly could send a false one and step round the rule. They cannot use it to get anyone else blocked. The documentation has the setup for each.</p>';
+		}
+		echo '</fieldset></td></tr>';
+
 		self::row_select(
 			'Applies to',
 			'tfwp_country_scope',
@@ -1693,9 +2566,9 @@ class TFWP_Admin {
 				TFWP_Country::SCOPE_SITE  => 'Every request',
 			),
 			TFWP_Country::scope(),
-			'' !== $header
-				? 'The country is read from ' . $header . ' (TFWP_COUNTRY_HEADER), so the rule can cover every request.'
-				: 'The country comes from Threatfeed with the live lookup, which is only made for logins, XML-RPC and REST writes. To cover every request, have the web server or CDN state the country and name it in TFWP_COUNTRY_HEADER (Cloudflare: CF-IPCountry).'
+			'' !== $source['name']
+				? 'The country is stated on every request, so the rule can cover the whole site.'
+				: 'With Threatfeed as the source, "Every request" still only acts on logins, XML-RPC and REST writes.'
 		);
 
 		echo '</tbody></table>';
@@ -1720,6 +2593,7 @@ class TFWP_Admin {
 			}
 			echo '</td>';
 
+			// phpcs:disable WordPress.Security.EscapeOutput.OutputNotEscaped -- checkbox_input() and number_input() escape every value they print.
 			echo '<td>' . self::checkbox_input( $base . '[enabled]', $jail->is_enabled() ) . '</td>';
 			echo '<td>' . self::checkbox_input( $base . '[monitor_only]', (bool) $jail->config( 'monitor_only', 0 ) ) . '</td>';
 			echo '<td>' . self::number_input( $base . '[threshold]', $jail->threshold(), array( 'min' => '1' ) ) . '</td>';
@@ -1727,6 +2601,7 @@ class TFWP_Admin {
 			echo '<td>' . self::number_input( $base . '[ban_ttl]', $jail->ban_ttl(), array( 'min' => '60' ) ) . '</td>';
 			echo '<td>' . self::number_input( $base . '[ban_ttl_max]', $jail->ban_ttl_max(), array( 'min' => '60' ) ) . '</td>';
 			echo '<td>' . self::number_input( $base . '[escalate]', (int) $jail->config( 'escalate', 4 ), array( 'min' => '1' ) ) . '</td>';
+			// phpcs:enable WordPress.Security.EscapeOutput.OutputNotEscaped
 			echo '</tr>';
 		}
 
@@ -1832,12 +2707,14 @@ class TFWP_Admin {
 		}
 
 		if ( ! empty( $result['rows'] ) && is_array( $result['rows'] ) ) {
+			self::card_open( 'Result', '', true );
 			self::kv_table( $result['rows'] );
+			self::card_close();
 		}
 
 		if ( ! empty( $result['lines'] ) && is_array( $result['lines'] ) ) {
 			echo '<p class="description">First entries of the generated output:</p>';
-			echo '<pre style="overflow:auto;max-height:20em;padding:1em;background:#fff;border:1px solid #ccd0d4">'
+			echo '<pre class="tfwp-output">'
 				. esc_html( implode( "\n", $result['lines'] ) )
 				. '</pre>';
 		}
@@ -1847,9 +2724,9 @@ class TFWP_Admin {
 	 * @param array<string,string> $rows
 	 */
 	private static function kv_table( array $rows ) {
-		echo '<table class="widefat striped" style="max-width:64em"><tbody>';
+		echo '<table class="tfwp-table tfwp-kv"><tbody>';
 		foreach ( $rows as $label => $value ) {
-			echo '<tr><th scope="row" style="width:16em">' . esc_html( (string) $label ) . '</th><td>' . esc_html( (string) $value ) . '</td></tr>';
+			echo '<tr><th scope="row">' . esc_html( (string) $label ) . '</th><td>' . esc_html( (string) $value ) . '</td></tr>';
 		}
 		echo '</tbody></table>';
 	}
@@ -1862,7 +2739,7 @@ class TFWP_Admin {
 			esc_attr( $name ),
 			esc_attr( $name ),
 			esc_attr( $value ),
-			self::attrs( $attrs )
+			self::attrs( $attrs ) // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped -- attrs() escapes names and values.
 		);
 		if ( '' !== $note ) {
 			echo '<p class="description">' . esc_html( $note ) . '</p>';
@@ -1872,7 +2749,7 @@ class TFWP_Admin {
 
 	private static function row_checkbox( $label, $name, $checked, $note = '' ) {
 		echo '<tr><th scope="row">' . esc_html( $label ) . '</th><td>';
-		echo '<label>' . self::checkbox_input( $name, (bool) $checked ) . ' Enabled</label>';
+		echo '<label>' . self::checkbox_input( $name, (bool) $checked ) . ' Enabled</label>'; // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped -- checkbox_input() escapes.
 		if ( '' !== $note ) {
 			echo '<p class="description">' . esc_html( $note ) . '</p>';
 		}
@@ -1931,8 +2808,16 @@ class TFWP_Admin {
 
 	/* -------------------------------------------------------------- helpers */
 
+	/**
+	 * A screen's address. For the status screen it keeps the tab being viewed,
+	 * so a button press lands back where it was pressed.
+	 */
 	private static function page_url( $slug ) {
-		return admin_url( 'admin.php?page=' . $slug );
+		$url = admin_url( 'admin.php?page=' . $slug );
+		if ( self::MENU_SLUG === $slug && 'overview' !== self::current_tab() ) {
+			$url = add_query_arg( 'tab', self::current_tab(), $url );
+		}
+		return $url;
 	}
 
 	private static function notice( $type, $text ) {

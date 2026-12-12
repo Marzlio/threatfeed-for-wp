@@ -92,6 +92,7 @@ class TFWP_Firewall {
 					'source' => $decision['source'],
 				)
 			);
+			TFWP_Stats::record( $ip, $decision['source'], false );
 			return;
 		}
 
@@ -103,6 +104,8 @@ class TFWP_Firewall {
 				'source' => $decision['source'],
 			)
 		);
+
+		TFWP_Stats::record( $ip, $decision['source'], true );
 
 		self::block( $decision );
 	}
@@ -162,6 +165,14 @@ class TFWP_Firewall {
 			if ( null === $cached && self::is_high_value() && true === TFWP_Lookup::check( $ip ) ) {
 				return self::deny( 'lookup', 'Listed upstream', self::RETRY_AFTER );
 			}
+		}
+
+		// Last, and only for an address nothing above had an opinion on. The
+		// country comes from the web server or from the lookup just made, never
+		// from a call of its own.
+		$country = TFWP_Country::verdict( $ip, self::is_high_value() );
+		if ( '' !== $country ) {
+			return self::deny( 'country', 'Country rule: ' . $country, self::RETRY_AFTER );
 		}
 
 		return $allow;
@@ -307,6 +318,13 @@ class TFWP_Firewall {
 	private static function block( array $decision ) {
 		$retry   = ( $decision['retry_after'] > 0 ) ? (int) $decision['retry_after'] : self::RETRY_AFTER;
 		$message = (string) TFWP_Settings::get( 'block_message', 'Access denied.' );
+
+		// Someone locked out for mistyping a password is the one blocked visitor
+		// who is probably a customer. Tell them what happened and for how long.
+		if ( 'local_ban' === $decision['source'] && 'login_fail' === (string) $decision['jail'] && TFWP_Settings::get( 'login_attempts_notice', 1 ) ) {
+			$minutes = max( 1, (int) ceil( $retry / 60 ) );
+			$message = sprintf( 'Too many failed login attempts from your address. Try again in %d minute%s.', $minutes, 1 === $minutes ? '' : 's' );
+		}
 
 		do_action( 'tfwp_blocked', $decision );
 

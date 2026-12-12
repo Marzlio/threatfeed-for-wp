@@ -3,7 +3,7 @@
  * Plugin Name: Threatfeed WP
  * Plugin URI:  https://github.com/Marzlio/threatfeed-for-wp
  * Description: Blocks traffic from addresses on your Threatfeed blocklist and reports attackers back, so a detection on one site protects the rest.
- * Version:     0.1.9
+ * Version:     0.2.0
  * Requires PHP: 7.4
  * Requires at least: 5.8
  * Author:      Threatfeed
@@ -15,7 +15,7 @@ if ( ! defined( 'ABSPATH' ) ) {
 	exit;
 }
 
-define( 'TFWP_VERSION', '0.1.9' );
+define( 'TFWP_VERSION', '0.2.0' );
 define( 'TFWP_FILE', __FILE__ );
 define( 'TFWP_DIR', plugin_dir_path( __FILE__ ) );
 define( 'TFWP_URL', plugin_dir_url( __FILE__ ) );
@@ -29,6 +29,7 @@ require_once TFWP_DIR . 'includes/class-tfwp-sync.php';
 require_once TFWP_DIR . 'includes/class-tfwp-lookup.php';
 require_once TFWP_DIR . 'includes/class-tfwp-reporter.php';
 require_once TFWP_DIR . 'includes/class-tfwp-heartbeat.php';
+require_once TFWP_DIR . 'includes/class-tfwp-cron.php';
 // Not in includes/loader.php on purpose: nothing in the exporter belongs on the
 // request path, and the must-use loader must not pull it in.
 require_once TFWP_DIR . 'includes/class-tfwp-export.php';
@@ -39,11 +40,17 @@ require_once TFWP_DIR . 'includes/jails/class-tfwp-jail-xmlrpc-abuse.php';
 require_once TFWP_DIR . 'includes/jails/class-tfwp-jail-path-scan.php';
 require_once TFWP_DIR . 'includes/jails/class-tfwp-jail-user-enum.php';
 require_once TFWP_DIR . 'includes/jails/class-tfwp-jail-rest-abuse.php';
+require_once TFWP_DIR . 'includes/jails/class-tfwp-jail-rate-limit.php';
+require_once TFWP_DIR . 'includes/class-tfwp-login.php';
+require_once TFWP_DIR . 'includes/class-tfwp-vulnerabilities.php';
+require_once TFWP_DIR . 'includes/class-tfwp-dashboard.php';
 require_once TFWP_DIR . 'includes/class-tfwp-admin.php';
 require_once TFWP_DIR . 'includes/class-tfwp-updater.php';
 
 register_activation_hook( __FILE__, array( 'TFWP_Install', 'activate' ) );
 register_deactivation_hook( __FILE__, array( 'TFWP_Install', 'deactivate' ) );
+
+TFWP_Install::boot_network();
 
 /**
  * The firewall runs at priority 1 so a blocked request costs as little as
@@ -54,6 +61,10 @@ register_deactivation_hook( __FILE__, array( 'TFWP_Install', 'deactivate' ) );
 add_action(
 	'plugins_loaded',
 	static function () {
+		// First, so that a request the firewall is about to refuse can still
+		// trigger overdue work: some sites see little else.
+		TFWP_Cron::boot();
+
 		if ( ! defined( 'TFWP_FIREWALL_RAN' ) ) {
 			TFWP_Firewall::run();
 		}
@@ -61,6 +72,10 @@ add_action(
 		TFWP_Sync::boot();
 		TFWP_Reporter::boot();
 		TFWP_Heartbeat::boot();
+		TFWP_Stats::boot();
+		TFWP_Dashboard::boot();
+		TFWP_Login::boot();
+		TFWP_Vulnerabilities::boot();
 	},
 	1
 );
@@ -72,6 +87,7 @@ add_action( TFWP_Export::CRON_HOOK, array( 'TFWP_Export', 'cron' ) );
 add_action( 'admin_menu', array( 'TFWP_Admin', 'menu' ) );
 add_action( 'admin_init', array( 'TFWP_Admin', 'init' ) );
 add_action( 'admin_notices', array( 'TFWP_Admin', 'notices' ) );
+add_action( 'admin_notices', array( 'TFWP_Admin', 'vulnerability_notice' ) );
 
 TFWP_Updater::boot();
 

@@ -379,7 +379,7 @@ class TFWP_Failsafe {
 			return 0;
 		}
 
-		$max = max( 100, (int) apply_filters( 'tfwp_log_max_rows', self::LOG_TABLE_MAX ) );
+		$max = max( 100, (int) apply_filters( 'tfwp_log_max_rows', TFWP_Settings::log_max_rows() ) );
 
 		$suppress = $wpdb->suppress_errors( true );
 		// The id below which everything is surplus: the ($max)th newest row.

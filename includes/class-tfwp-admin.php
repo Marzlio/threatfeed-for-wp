@@ -144,6 +144,23 @@ class TFWP_Admin {
 				$screen = self::MENU_SLUG;
 				break;
 
+			case 'vuln_check':
+				delete_transient( TFWP_Vulnerabilities::UNSUPPORTED_KEY );
+				$checked = TFWP_Vulnerabilities::check();
+				self::store_result( self::result( $checked['ok'] ? 'success' : 'error', $checked['message'] ) );
+				$screen = self::MENU_SLUG;
+				break;
+
+			case 'send_summary':
+				$sent = TFWP_Dashboard::send_summary( true );
+				self::store_result(
+					$sent
+						? self::result( 'success', 'The summary was handed to WordPress for sending to ' . implode( ', ', TFWP_Dashboard::summary_recipients() ) . '.' )
+						: self::result( 'error', 'WordPress could not send the summary. Check that this site can send email at all.' )
+				);
+				$screen = self::SETTINGS_SLUG;
+				break;
+
 			case 'clear_log':
 				TFWP_Failsafe::clear_log();
 				self::store_result( self::result( 'success', 'The decision log has been cleared.' ) );
@@ -197,6 +214,29 @@ class TFWP_Admin {
 		TFWP_Settings::set( 'lookup_ttl_listed', self::clamp( $post, 'tfwp_lookup_ttl_listed', 43200, 60, 2592000 ) );
 		TFWP_Settings::set( 'lookup_ttl_clean', self::clamp( $post, 'tfwp_lookup_ttl_clean', 7200, 60, 2592000 ) );
 		TFWP_Settings::set( 'report_enabled', empty( $post['tfwp_report_enabled'] ) ? 0 : 1 );
+		TFWP_Settings::set( 'report_blocks', empty( $post['tfwp_report_blocks'] ) ? 0 : 1 );
+		if ( empty( $post['tfwp_report_enabled'] ) || empty( $post['tfwp_report_blocks'] ) ) {
+			// Switched off means not sent later either.
+			TFWP_Stats::forget_pending();
+		}
+
+		TFWP_Settings::set( 'summary_email', empty( $post['tfwp_summary_email'] ) ? 0 : 1 );
+		$recipients = isset( $post['tfwp_summary_recipients'] ) ? sanitize_text_field( (string) $post['tfwp_summary_recipients'] ) : '';
+		TFWP_Settings::set( 'summary_recipients', substr( $recipients, 0, 500 ) );
+
+		TFWP_Settings::set( 'log_max_rows', self::clamp( $post, 'tfwp_log_max_rows', 5000, 100, 200000 ) );
+		TFWP_Settings::set( 'event_retention_days', self::clamp( $post, 'tfwp_event_retention_days', 7, 1, 90 ) );
+
+		TFWP_Settings::set( 'vuln_check', empty( $post['tfwp_vuln_check'] ) ? 0 : 1 );
+		TFWP_Settings::set( 'vuln_email', empty( $post['tfwp_vuln_email'] ) ? 0 : 1 );
+		TFWP_Settings::set( 'login_plain_errors', empty( $post['tfwp_login_plain_errors'] ) ? 0 : 1 );
+		TFWP_Settings::set( 'login_attempts_notice', empty( $post['tfwp_login_attempts_notice'] ) ? 0 : 1 );
+		TFWP_Settings::set( 'login_challenge', empty( $post['tfwp_login_challenge'] ) ? 0 : 1 );
+		if ( ! empty( $post['tfwp_login_challenge'] ) && ! TFWP_Login::challenge_configured() ) {
+			$notices[] = self::notice( 'warning', 'The login challenge is ticked but does nothing yet: TFWP_TURNSTILE_SITE_KEY and TFWP_TURNSTILE_SECRET are not both set in wp-config.php.' );
+		}
+
+		$notices = array_merge( $notices, self::save_countries( $post ) );
 
 		$message = isset( $post['tfwp_block_message'] ) ? sanitize_text_field( (string) $post['tfwp_block_message'] ) : '';
 		TFWP_Settings::set( 'block_message', '' === $message ? 'Access denied.' : substr( $message, 0, 200 ) );
@@ -221,6 +261,48 @@ class TFWP_Admin {
 		$notices[] = self::notice( 'success', 'Settings saved.' );
 
 		return array( 'notices' => $notices );
+	}
+
+	/**
+	 * Save the country rule, refusing to let an administrator block themselves.
+	 *
+	 * @param array $post
+	 * @return array Notices.
+	 */
+	private static function save_countries( array $post ) {
+		$notices = array();
+
+		$raw   = isset( $post['tfwp_blocked_countries'] ) ? (string) $post['tfwp_blocked_countries'] : '';
+		$codes = TFWP_Country::clean_codes( (array) preg_split( '/[\s,;]+/', $raw ) );
+		$scope = ( isset( $post['tfwp_country_scope'] ) && TFWP_Country::SCOPE_SITE === $post['tfwp_country_scope'] ) ? TFWP_Country::SCOPE_SITE : TFWP_Country::SCOPE_LOGIN;
+
+		if ( ! empty( $codes ) ) {
+			// Where is the person pressing Save? Asked fresh, because the rule is
+			// about to depend on the answer.
+			$ip   = TFWP_IP::client_ip();
+			$mine = TFWP_Country::of( $ip );
+			if ( '' === $mine && TFWP_IP::is_public( $ip ) && TFWP_Lookup::available() ) {
+				TFWP_Lookup::forget( $ip );
+				TFWP_Lookup::check( $ip );
+				$mine = TFWP_Country::of( $ip );
+			}
+
+			if ( '' !== $mine && in_array( $mine, $codes, true ) ) {
+				$codes     = array_values( array_diff( $codes, array( $mine ) ) );
+				$notices[] = self::notice( 'error', sprintf( '%s was left out of the country rule: it is the country you are connecting from, and the rule would have locked you out.', $mine ) );
+			} elseif ( '' === $mine ) {
+				$notices[] = self::notice( 'warning', 'The country rule was saved, but the country of your own address could not be worked out, so it could not be checked against the rule. Addresses on the allowlist and signed-in administrators are never blocked by it.' );
+			}
+
+			if ( ! TFWP_Settings::get( 'lookup_enabled', 1 ) && ! ( defined( 'TFWP_COUNTRY_HEADER' ) && TFWP_COUNTRY_HEADER ) ) {
+				$notices[] = self::notice( 'warning', 'The country rule has nothing to go on: live lookups are off and TFWP_COUNTRY_HEADER is not set, so the plugin never learns a visitor\'s country.' );
+			}
+		}
+
+		TFWP_Settings::set( 'blocked_countries', $codes );
+		TFWP_Settings::set( 'country_scope', $scope );
+
+		return $notices;
 	}
 
 	/**
@@ -826,6 +908,8 @@ class TFWP_Admin {
 
 		self::render_result();
 		self::section_mode();
+		TFWP_Dashboard::render_overview();
+		self::section_vulnerabilities();
 		self::section_updates();
 		self::section_actions();
 		self::section_sync();
@@ -861,6 +945,83 @@ class TFWP_Admin {
 		if ( ! TFWP_Install::table_exists( 'blocklist' ) ) {
 			echo '<div class="notice notice-error"><p>The plugin\'s tables do not exist. Deactivate and reactivate the plugin, or visit any admin page to let the upgrade routine create them.</p></div>';
 		}
+	}
+
+	/**
+	 * A warning, on the screens where someone can act on it, that something
+	 * installed has a known vulnerability.
+	 */
+	public static function vulnerability_notice() {
+		if ( ! current_user_can( 'update_plugins' ) || ! function_exists( 'get_current_screen' ) ) {
+			return;
+		}
+		$screen = get_current_screen();
+		$id     = $screen ? (string) $screen->id : '';
+		if ( ! in_array( $id, array( 'dashboard', 'plugins', 'themes', 'update-core' ), true ) ) {
+			return;
+		}
+
+		$findings = TFWP_Vulnerabilities::findings();
+		if ( empty( $findings ) ) {
+			return;
+		}
+
+		echo '<div class="notice notice-error"><p><strong>Threatfeed:</strong> ';
+		echo esc_html( sprintf( '%d installed item%s a known vulnerability.', count( $findings ), 1 === count( $findings ) ? ' has' : 's have' ) );
+		echo '</p><ul style="list-style:disc;margin-left:20px">';
+		foreach ( array_slice( $findings, 0, 8 ) as $row ) {
+			echo '<li>' . esc_html( TFWP_Vulnerabilities::describe( $row ) ) . '</li>';
+		}
+		echo '</ul><p><a href="' . esc_url( admin_url( 'update-core.php' ) ) . '">Go to Updates</a> &middot; <a href="' . esc_url( self::page_url( self::MENU_SLUG ) ) . '">Details</a></p></div>';
+	}
+
+	private static function section_vulnerabilities() {
+		echo '<h2>Known vulnerabilities</h2>';
+
+		if ( ! TFWP_Settings::get( 'vuln_check', 1 ) ) {
+			echo '<p>The daily check is switched off under Settings.</p>';
+			return;
+		}
+
+		$state    = TFWP_Vulnerabilities::state();
+		$findings = TFWP_Vulnerabilities::findings();
+
+		if ( (int) $state['checked_at'] < 1 ) {
+			echo '<p>Not checked yet. ' . esc_html( '' !== (string) $state['error'] ? 'Last attempt: ' . $state['error'] : 'The first check runs within a few minutes of activation.' ) . '</p>';
+		} elseif ( empty( $findings ) ) {
+			echo '<p><strong>None known.</strong> ' . esc_html( sprintf( 'WordPress, %d plugins and themes were checked %s.', max( 0, (int) $state['checked'] - 1 ), self::when( (int) $state['checked_at'] ) ) ) . '</p>';
+		} else {
+			echo '<table class="widefat striped" style="max-width:980px"><thead><tr><th>Installed</th><th>Version</th><th>Severity</th><th>What</th><th>Do this</th></tr></thead><tbody>';
+			foreach ( $findings as $row ) {
+				$what = '' !== $row['title'] ? $row['title'] : 'Known vulnerability';
+				if ( $row['count'] > 1 ) {
+					$what .= sprintf( ' (and %d more)', $row['count'] - 1 );
+				}
+				$fix = $row['unfixed'] ? 'No fix published. Consider removing it.' : ( '' !== $row['fixed_in'] ? 'Update to ' . $row['fixed_in'] . ' or later.' : 'Update to the latest version.' );
+				printf(
+					'<tr><td>%s</td><td>%s</td><td><strong>%s</strong></td><td>%s%s</td><td>%s</td></tr>',
+					esc_html( 'core' === $row['kind'] ? 'WordPress' : ucfirst( $row['kind'] ) . ': ' . $row['slug'] ),
+					esc_html( $row['version'] ),
+					esc_html( ucfirst( $row['severity'] ) ),
+					esc_html( $what ),
+					'' !== $row['link'] ? ' <a href="' . esc_url( $row['link'] ) . '" target="_blank" rel="noopener noreferrer">' . esc_html( '' !== $row['id'] ? $row['id'] : 'details' ) . '</a>' : '',
+					esc_html( $fix )
+				);
+			}
+			echo '</tbody></table>';
+			echo '<p class="description">Checked ' . esc_html( self::when( (int) $state['checked_at'] ) ) . '. An entry disappears as soon as the installed version changes.</p>';
+		}
+
+		if ( (int) $state['pending'] > 0 ) {
+			echo '<p class="description">' . esc_html( sprintf( '%d items have not been answered yet and will be asked about again shortly.', (int) $state['pending'] ) ) . '</p>';
+		}
+
+		echo '<form method="post" action="' . esc_url( self::page_url( self::MENU_SLUG ) ) . '">';
+		wp_nonce_field( self::NONCE . '_vuln_check' );
+		echo '<input type="hidden" name="tfwp_action" value="vuln_check" />';
+		submit_button( 'Check now', 'secondary', 'submit', false );
+		echo '</form>';
+		echo '<p class="description">Advisories from the WPVulnerability database, by way of your Threatfeed server. Only the WordPress version and the names and versions of plugins and themes from wordpress.org are sent.</p>';
 	}
 
 	private static function section_updates() {
@@ -1013,8 +1174,10 @@ class TFWP_Admin {
 			);
 		}
 
+		echo '<p><strong>Background tasks:</strong> ' . esc_html( TFWP_Cron::summary() ) . '</p>';
+
 		if ( defined( 'DISABLE_WP_CRON' ) && DISABLE_WP_CRON ) {
-			echo '<p class="description">WP-Cron is disabled in wp-config.php, so these events only run when a real cron entry drives them. See the README.</p>';
+			echo '<p class="description">WP-Cron is disabled in wp-config.php. A real cron entry should drive these events; if none does, the plugin runs them itself when a visit arrives and they are more than 20 minutes late. See the README.</p>';
 		} elseif ( 0 === (int) wp_next_scheduled( 'tfwp_sync' ) ) {
 			echo '<div class="notice notice-warning inline"><p>No sync is scheduled. Reactivate the plugin, or drive <code>wp tfwp sync</code> from a real cron entry.</p></div>';
 		}
@@ -1414,7 +1577,38 @@ class TFWP_Admin {
 			array( 'min' => '60' )
 		);
 		self::row_checkbox( 'Report attackers upstream', 'tfwp_report_enabled', ! empty( $settings['report_enabled'] ), 'Batched every few minutes, deduplicated per address and category. This is what makes a detection here protect the other sites.' );
+		self::row_checkbox( 'Report blocked requests', 'tfwp_report_blocks', ! empty( $settings['report_blocks'] ), 'Every fifteen minutes, tell Threatfeed which listed addresses this site turned away and how many times. Addresses and counts only: no pages, usernames or visitors who were let through. Needs the setting above.' );
 
+		echo '</tbody></table>';
+
+		echo '<h2>Summary email and history</h2>';
+		echo '<table class="form-table" role="presentation"><tbody>';
+		self::row_checkbox( 'Weekly summary email', 'tfwp_summary_email', ! empty( $settings['summary_email'] ), 'Once a week: how many requests were blocked, from how many addresses, and anything that needs attention.' );
+		self::row_checkbox( 'Check for known vulnerabilities', 'tfwp_vuln_check', ! empty( $settings['vuln_check'] ), 'Once a day, ask Threatfeed whether the installed WordPress version, plugins or themes have a published vulnerability. Sends their names and versions only.' );
+		self::row_checkbox( 'Email me about new vulnerabilities', 'tfwp_vuln_email', ! empty( $settings['vuln_email'] ), 'One email when something installed is found to have a known vulnerability. Sent to the addresses below.' );
+		self::row_text( 'Send emails to', 'tfwp_summary_recipients', (string) $settings['summary_recipients'], 'Addresses separated by commas. Empty means the site administrator address, ' . (string) get_option( 'admin_email', '' ) . '.' );
+		self::row_text(
+			'Decision log size',
+			'tfwp_log_max_rows',
+			(string) TFWP_Settings::log_max_rows(),
+			'Rows kept in the decision log. Daily totals are kept for over a year whatever this is set to.',
+			'number',
+			array(
+				'min' => '100',
+				'max' => '200000',
+			)
+		);
+		self::row_text(
+			'Keep jail hits for',
+			'tfwp_event_retention_days',
+			(string) (int) ( TFWP_Settings::event_retention() / DAY_IN_SECONDS ),
+			'Days. Only affects what the status screen can show; the jails look at the last few minutes.',
+			'number',
+			array(
+				'min' => '1',
+				'max' => '90',
+			)
+		);
 		echo '</tbody></table>';
 
 		echo '<h2>Allowlist</h2>';
@@ -1436,12 +1630,75 @@ class TFWP_Admin {
 
 		echo '</td></tr></tbody></table>';
 
+		self::settings_login();
+		self::settings_countries();
 		self::settings_jails();
 		self::settings_export();
 
 		submit_button( 'Save settings' );
 		echo '</form>';
+
+		echo '<form method="post" action="' . esc_url( self::page_url( self::SETTINGS_SLUG ) ) . '">';
+		wp_nonce_field( self::NONCE . '_send_summary' );
+		echo '<input type="hidden" name="tfwp_action" value="send_summary" />';
+		submit_button( 'Send me the summary email now', 'secondary', 'submit', false );
+		echo '<p class="description">Sends this week\'s summary once, whether or not the weekly email is switched on.</p>';
+		echo '</form>';
 		echo '</div>';
+	}
+
+	private static function settings_login() {
+		$settings = TFWP_Settings::all();
+
+		echo '<h2>Login protection</h2>';
+		echo '<table class="form-table" role="presentation"><tbody>';
+
+		$enrolled = TFWP_Login::enrolled_count();
+		echo '<tr><th scope="row">Two-factor authentication</th><td>';
+		echo esc_html( sprintf( '%d user%s switched it on.', $enrolled, 1 === $enrolled ? ' has' : 's have' ) );
+		echo ' Each user sets it up for their own account under <a href="' . esc_url( admin_url( 'profile.php#tfwp-2fa' ) ) . '">Users &gt; Profile</a>, with any authenticator app. The Users list shows who has.';
+		if ( ! TFWP_Login::two_factor_active() ) {
+			echo '<br /><strong>Codes are not being asked for at the moment:</strong> the kill switch or TFWP_DISABLE_2FA is on.';
+		}
+		echo '<p class="description">If someone loses their phone and their backup codes, an administrator can switch it off for them on their profile, or run <code>wp tfwp twofactor disable &lt;user&gt;</code>.</p>';
+		echo '</td></tr>';
+
+		self::row_checkbox( 'One message for a wrong login', 'tfwp_login_plain_errors', ! empty( $settings['login_plain_errors'] ), 'Say "The username or password is incorrect" instead of which one was wrong. WordPress otherwise confirms which usernames exist.' );
+		self::row_checkbox( 'Warn before a lockout', 'tfwp_login_attempts_notice', ! empty( $settings['login_attempts_notice'] ), 'After a failed login, say how many attempts are left; and tell a locked-out visitor how long to wait instead of showing the general block message.' );
+		self::row_checkbox(
+			'Challenge on the login form',
+			'tfwp_login_challenge',
+			! empty( $settings['login_challenge'] ),
+			TFWP_Login::challenge_configured()
+				? 'Cloudflare Turnstile on the login, registration and lost-password forms. If Cloudflare cannot be reached the form still works.'
+				: 'Cloudflare Turnstile on the login, registration and lost-password forms. Needs TFWP_TURNSTILE_SITE_KEY and TFWP_TURNSTILE_SECRET in wp-config.php (free from the Cloudflare dashboard); until both are set this does nothing.'
+		);
+
+		echo '</tbody></table>';
+	}
+
+	private static function settings_countries() {
+		$blocked = TFWP_Country::blocked();
+		$header  = ( defined( 'TFWP_COUNTRY_HEADER' ) && TFWP_COUNTRY_HEADER ) ? (string) TFWP_COUNTRY_HEADER : '';
+
+		echo '<h2>Country rule</h2>';
+		echo '<table class="form-table" role="presentation"><tbody>';
+
+		self::row_text( 'Turn away these countries', 'tfwp_blocked_countries', implode( ', ', $blocked ), 'Two-letter country codes separated by commas, for example: CN, RU, KP. Empty switches the rule off. Your own country is refused. An address whose country is not known is never blocked by this rule.' );
+		self::row_select(
+			'Applies to',
+			'tfwp_country_scope',
+			array(
+				TFWP_Country::SCOPE_LOGIN => 'Logins, XML-RPC and REST writes only',
+				TFWP_Country::SCOPE_SITE  => 'Every request',
+			),
+			TFWP_Country::scope(),
+			'' !== $header
+				? 'The country is read from ' . $header . ' (TFWP_COUNTRY_HEADER), so the rule can cover every request.'
+				: 'The country comes from Threatfeed with the live lookup, which is only made for logins, XML-RPC and REST writes. To cover every request, have the web server or CDN state the country and name it in TFWP_COUNTRY_HEADER (Cloudflare: CF-IPCountry).'
+		);
+
+		echo '</tbody></table>';
 	}
 
 	private static function settings_jails() {

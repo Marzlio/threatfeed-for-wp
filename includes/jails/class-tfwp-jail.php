@@ -85,6 +85,18 @@ abstract class TFWP_Jail {
 	}
 
 	/**
+	 * Is a trip of this jail worth telling the Threatfeed server about?
+	 *
+	 * True for a jail that recognises an attack. A jail that only recognises a
+	 * nuisance to this one site says no.
+	 *
+	 * @return bool
+	 */
+	protected function reports_upstream() {
+		return true;
+	}
+
+	/**
 	 * Effective configuration, for the admin screens.
 	 *
 	 * @return array
@@ -264,7 +276,9 @@ abstract class TFWP_Jail {
 		// Reporting is deliberately independent of enforcement. A site in monitor
 		// mode is still a useful sensor, and corroboration from several sites is
 		// what promotes an address to the shared feed.
-		TFWP_Reporter::queue( $ip, $this->category(), $reason, $evidence );
+		if ( $this->reports_upstream() ) {
+			TFWP_Reporter::queue( $ip, $this->category(), $reason, $evidence );
+		}
 
 		// Start the next window from zero. Otherwise the hits that caused this ban
 		// would still be inside the window when it expires and the address would

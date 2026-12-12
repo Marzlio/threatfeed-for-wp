@@ -120,6 +120,208 @@ class TFWP_CLI {
 	}
 
 	/**
+	 * Shows what the firewall has turned away, and sends the counts upstream.
+	 *
+	 * ## OPTIONS
+	 *
+	 * [--flush]
+	 * : Send the counts Threatfeed has not been told about yet. The plugin does
+	 * this by itself every fifteen minutes.
+	 *
+	 * [--format=<format>]
+	 * : Output format.
+	 * ---
+	 * default: table
+	 * options:
+	 *   - table
+	 *   - json
+	 *   - csv
+	 *   - yaml
+	 * ---
+	 *
+	 * ## EXAMPLES
+	 *
+	 *     wp tfwp blocks
+	 *     wp tfwp blocks --flush
+	 *
+	 * @param array $args
+	 * @param array $assoc_args
+	 */
+	public function blocks( $args, $assoc_args ) {
+		unset( $args );
+
+		if ( \WP_CLI\Utils\get_flag_value( $assoc_args, 'flush', false ) ) {
+			delete_transient( TFWP_Stats::UNSUPPORTED_KEY );
+			$result = TFWP_Stats::flush();
+			if ( '' !== $result['error'] ) {
+				WP_CLI::warning( $result['error'] );
+				return;
+			}
+			WP_CLI::success( sprintf( 'Sent %d addresses, %d requests.', $result['sent'], $result['hits'] ) );
+			return;
+		}
+
+		$today = TFWP_Stats::totals( 1 );
+		$week  = TFWP_Stats::totals( 7 );
+		$month = TFWP_Stats::totals( 30 );
+		$state = TFWP_Stats::state();
+
+		$rows = array(
+			$this->row( 'blocked_today', (string) $today['blocked'] ),
+			$this->row( 'would_block_today', (string) $today['would_block'] ),
+			$this->row( 'blocked_7d', (string) $week['blocked'] ),
+			$this->row( 'would_block_7d', (string) $week['would_block'] ),
+			$this->row( 'blocked_30d', (string) $month['blocked'] ),
+			$this->row( 'would_block_30d', (string) $month['would_block'] ),
+			$this->row( 'addresses_7d', (string) TFWP_Stats::address_count( time() - 7 * DAY_IN_SECONDS ) ),
+			$this->row( 'reporting', TFWP_Stats::reporting_enabled() ? 'on' : 'off' ),
+			$this->row( 'requests_not_yet_sent', (string) TFWP_Stats::pending_hits() ),
+			$this->row( 'last_sent', $this->when( (int) $state['last_success'] ) ),
+			$this->row( 'last_error', (string) $state['last_error'] ),
+		);
+		foreach ( $month['by_source'] as $source => $hits ) {
+			$rows[] = $this->row( '30d_' . $source, (string) $hits );
+		}
+
+		\WP_CLI\Utils\format_items( $this->format( $assoc_args ), $rows, array( 'item', 'value' ) );
+	}
+
+	/**
+	 * Shows who has two-factor authentication on, or switches it off for a user.
+	 *
+	 * ## OPTIONS
+	 *
+	 * <action>
+	 * : status or disable.
+	 *
+	 * [<user>]
+	 * : For disable: a user id, login or email.
+	 *
+	 * ## EXAMPLES
+	 *
+	 *     wp tfwp twofactor status
+	 *     wp tfwp twofactor disable jane
+	 *
+	 * @param array $args
+	 * @param array $assoc_args
+	 */
+	public function twofactor( $args, $assoc_args ) {
+		unset( $assoc_args );
+
+		$action = isset( $args[0] ) ? (string) $args[0] : 'status';
+
+		if ( 'disable' === $action ) {
+			$who  = isset( $args[1] ) ? (string) $args[1] : '';
+			$user = ctype_digit( $who ) ? get_user_by( 'id', (int) $who ) : get_user_by( 'login', $who );
+			if ( ! $user && false !== strpos( $who, '@' ) ) {
+				$user = get_user_by( 'email', $who );
+			}
+			if ( ! $user ) {
+				WP_CLI::error( 'No such user.' );
+			}
+			if ( ! TFWP_Login::is_enrolled( $user->ID ) ) {
+				WP_CLI::warning( 'Two-factor authentication is not on for ' . $user->user_login . '.' );
+				return;
+			}
+			TFWP_Login::disable_for( $user->ID );
+			WP_CLI::success( 'Two-factor authentication switched off for ' . $user->user_login . '. Their password alone now signs them in.' );
+			return;
+		}
+
+		$rows = array();
+		foreach ( get_users( array( 'fields' => array( 'ID', 'user_login' ) ) ) as $user ) {
+			$rows[] = array(
+				'user'       => (string) $user->user_login,
+				'two_factor' => TFWP_Login::is_enrolled( $user->ID ) ? 'on' : 'off',
+			);
+		}
+		WP_CLI::line( 'Asked for at login: ' . ( TFWP_Login::two_factor_active() ? 'yes' : 'no (kill switch or TFWP_DISABLE_2FA)' ) );
+		\WP_CLI\Utils\format_items( 'table', $rows, array( 'user', 'two_factor' ) );
+	}
+
+	/**
+	 * Shows installed software with a known vulnerability.
+	 *
+	 * ## OPTIONS
+	 *
+	 * [--check]
+	 * : Ask Threatfeed now instead of showing the last answer.
+	 *
+	 * [--show]
+	 * : Print what would be sent, without sending it.
+	 *
+	 * ## EXAMPLES
+	 *
+	 *     wp tfwp vulnerabilities
+	 *     wp tfwp vulnerabilities --check
+	 *
+	 * @param array $args
+	 * @param array $assoc_args
+	 */
+	public function vulnerabilities( $args, $assoc_args ) {
+		unset( $args );
+
+		if ( \WP_CLI\Utils\get_flag_value( $assoc_args, 'show', false ) ) {
+			WP_CLI::line( (string) wp_json_encode( TFWP_Vulnerabilities::inventory(), JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES ) );
+			return;
+		}
+
+		if ( \WP_CLI\Utils\get_flag_value( $assoc_args, 'check', false ) ) {
+			delete_transient( TFWP_Vulnerabilities::UNSUPPORTED_KEY );
+			$result = TFWP_Vulnerabilities::check();
+			if ( ! $result['ok'] ) {
+				WP_CLI::warning( $result['message'] );
+				return;
+			}
+			WP_CLI::success( $result['message'] );
+		}
+
+		$findings = TFWP_Vulnerabilities::findings();
+		if ( empty( $findings ) ) {
+			$state = TFWP_Vulnerabilities::state();
+			WP_CLI::line( (int) $state['checked_at'] > 0 ? 'No known vulnerabilities. Last checked ' . $this->when( (int) $state['checked_at'] ) . '.' : 'Not checked yet.' );
+			return;
+		}
+		foreach ( $findings as $row ) {
+			WP_CLI::line( TFWP_Vulnerabilities::describe( $row ) );
+		}
+	}
+
+	/**
+	 * Prints the weekly summary email, or sends it.
+	 *
+	 * ## OPTIONS
+	 *
+	 * [--send]
+	 * : Send it now to the configured recipients, whether or not the weekly
+	 * email is switched on.
+	 *
+	 * ## EXAMPLES
+	 *
+	 *     wp tfwp summary
+	 *     wp tfwp summary --send
+	 *
+	 * @param array $args
+	 * @param array $assoc_args
+	 */
+	public function summary( $args, $assoc_args ) {
+		unset( $args );
+
+		if ( \WP_CLI\Utils\get_flag_value( $assoc_args, 'send', false ) ) {
+			if ( TFWP_Dashboard::send_summary( true ) ) {
+				WP_CLI::success( 'Sent to ' . implode( ', ', TFWP_Dashboard::summary_recipients() ) . '.' );
+				return;
+			}
+			WP_CLI::error( 'WordPress could not send the email.' );
+		}
+
+		$mail = TFWP_Dashboard::compose_summary();
+		WP_CLI::line( 'Subject: ' . $mail['subject'] );
+		WP_CLI::line( '' );
+		WP_CLI::line( $mail['body'] );
+	}
+
+	/**
 	 * Shows what the plugin is doing and whether anything is stopping it.
 	 *
 	 * ## OPTIONS

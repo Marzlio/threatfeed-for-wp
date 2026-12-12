@@ -50,3 +50,17 @@ define( 'TFWP_API_KEY', 'your-client-api-key' );             // never a staff to
 
 // --- Must-use loader only (when the plugin is not in wp-content/plugins/threatfeed-wp) ---
 // define( 'TFWP_PLUGIN_DIR', '/var/www/example.com/private/threatfeed-wp' );
+
+// --- Country rule (optional) ---
+// Where your CDN or web server states the visitor's country. Only name a header
+// your front end sets on every request; it is believed as stated.
+// define( 'TFWP_COUNTRY_HEADER', 'CF-IPCountry' );
+
+// --- Login hardening (optional) ---
+// Cloudflare Turnstile keys make the login challenge available in the settings.
+// define( 'TFWP_TURNSTILE_SITE_KEY', '' );
+// define( 'TFWP_TURNSTILE_SECRET', '' );
+// Stop asking for two-factor codes: the way back in when an authenticator is lost.
+// define( 'TFWP_DISABLE_2FA', true );
+// Encrypt two-factor secrets with this instead of a key derived from the salts.
+// define( 'TFWP_2FA_KEY', 'a long random string' );

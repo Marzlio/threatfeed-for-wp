@@ -267,6 +267,94 @@ class TFWP_API {
 	}
 
 	/**
+	 * Tell the server which listed addresses this site turned away, and how often.
+	 *
+	 * Outside the circuit breaker for the same reason the heartbeat is: it is
+	 * background bookkeeping, and must neither pause a sync nor be paused by one.
+	 *
+	 * @param array $payload {source_host, batch_id, enforcing, blocks[]}
+	 * @return array|WP_Error
+	 */
+	public static function blocks( array $payload ) {
+		$url = self::url( '/api/client/blocks' );
+		if ( is_wp_error( $url ) ) {
+			return $url;
+		}
+
+		$response = wp_remote_post(
+			$url,
+			array(
+				'headers'     => array_merge( self::headers(), array( 'Content-Type' => 'application/json' ) ),
+				'body'        => wp_json_encode( $payload ),
+				'timeout'     => (int) apply_filters( 'tfwp_blocks_timeout', 10 ),
+				'user-agent'  => self::user_agent(),
+				'redirection' => 0,
+			)
+		);
+
+		if ( is_wp_error( $response ) ) {
+			return $response;
+		}
+
+		$code = (int) wp_remote_retrieve_response_code( $response );
+		if ( $code < 200 || $code >= 300 ) {
+			return new WP_Error(
+				'tfwp_blocks_http_' . $code,
+				sprintf( 'Block counts were answered with HTTP %d.', $code ),
+				array( 'status' => $code )
+			);
+		}
+
+		$decoded = json_decode( (string) wp_remote_retrieve_body( $response ), true );
+		return is_array( $decoded ) ? $decoded : array();
+	}
+
+	/**
+	 * Ask which installed plugins, themes and core have a known vulnerability.
+	 *
+	 * Outside the circuit breaker, like the heartbeat: advice, not protection,
+	 * and it must not pause a sync or be paused by one. The timeout is long
+	 * because the first check for a site makes the server look up every name
+	 * it has not seen before.
+	 *
+	 * @param array $payload {source_host, core, plugins[], themes[]}
+	 * @return array|WP_Error
+	 */
+	public static function vulnerabilities( array $payload ) {
+		$url = self::url( '/api/client/vulnerabilities' );
+		if ( is_wp_error( $url ) ) {
+			return $url;
+		}
+
+		$response = wp_remote_post(
+			$url,
+			array(
+				'headers'     => array_merge( self::headers(), array( 'Content-Type' => 'application/json' ) ),
+				'body'        => wp_json_encode( $payload ),
+				'timeout'     => (int) apply_filters( 'tfwp_vuln_timeout', 40 ),
+				'user-agent'  => self::user_agent(),
+				'redirection' => 0,
+			)
+		);
+
+		if ( is_wp_error( $response ) ) {
+			return $response;
+		}
+
+		$code = (int) wp_remote_retrieve_response_code( $response );
+		if ( $code < 200 || $code >= 300 ) {
+			return new WP_Error(
+				'tfwp_vuln_http_' . $code,
+				sprintf( 'The vulnerability check was answered with HTTP %d.', $code ),
+				array( 'status' => $code )
+			);
+		}
+
+		$decoded = json_decode( (string) wp_remote_retrieve_body( $response ), true );
+		return is_array( $decoded ) ? $decoded : array();
+	}
+
+	/**
 	 * Did the server refuse this request because of what was in it?
 	 *
 	 * True only for the answers that will be the same however often the request
@@ -442,7 +530,21 @@ class TFWP_API {
 	 */
 	public static function source_host() {
 		$host = wp_parse_url( home_url(), PHP_URL_HOST );
-		return $host ? (string) $host : 'unknown';
+		if ( ! $host ) {
+			return 'unknown';
+		}
+
+		// The sites of a subdirectory network share one host name, and the
+		// server keeps heartbeats, block counts and findings per name: without
+		// the path they would overwrite each other.
+		if ( function_exists( 'is_multisite' ) && is_multisite() && ! ( function_exists( 'is_subdomain_install' ) && is_subdomain_install() ) ) {
+			$path = trim( (string) wp_parse_url( home_url(), PHP_URL_PATH ), '/' );
+			if ( '' !== $path ) {
+				return substr( $host . '/' . $path, 0, 255 );
+			}
+		}
+
+		return (string) $host;
 	}
 
 	/* ---------------------------------------------------------------- breaker */

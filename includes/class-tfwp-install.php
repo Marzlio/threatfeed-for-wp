@@ -14,7 +14,7 @@ if ( ! defined( 'ABSPATH' ) ) {
 class TFWP_Install {
 
 	const DB_VERSION_OPTION = 'tfwp_db_version';
-	const DB_VERSION        = 3;
+	const DB_VERSION        = 5;
 
 	/**
 	 * Cron hooks, with the schedule each one runs on.
@@ -40,6 +40,9 @@ class TFWP_Install {
 		'bans'             => 'tfwp_bans',
 		'report_queue'     => 'tfwp_report_queue',
 		'log'              => 'tfwp_log',
+		'block_days'       => 'tfwp_block_days',
+		'block_ips'        => 'tfwp_block_ips',
+		'rate'             => 'tfwp_rate',
 	);
 
 	/**
@@ -75,27 +78,32 @@ class TFWP_Install {
 
 		$schedules['tfwp_5min'] = array(
 			'interval' => 300,
-			'display'  => __( 'Every 5 minutes (Threatfeed)', 'threatfeed-wp' ),
+			'display'  => 'Every 5 minutes (Threatfeed)',
 		);
 
 		$schedules['tfwp_15min'] = array(
 			'interval' => 900,
-			'display'  => __( 'Every 15 minutes (Threatfeed)', 'threatfeed-wp' ),
+			'display'  => 'Every 15 minutes (Threatfeed)',
 		);
 
 		$schedules['tfwp_hourly'] = array(
 			'interval' => HOUR_IN_SECONDS,
-			'display'  => __( 'Hourly (Threatfeed)', 'threatfeed-wp' ),
+			'display'  => 'Hourly (Threatfeed)',
 		);
 
 		$schedules['tfwp_6hours'] = array(
 			'interval' => 6 * HOUR_IN_SECONDS,
-			'display'  => __( 'Every 6 hours (Threatfeed)', 'threatfeed-wp' ),
+			'display'  => 'Every 6 hours (Threatfeed)',
 		);
 
 		$schedules['tfwp_daily'] = array(
 			'interval' => DAY_IN_SECONDS,
-			'display'  => __( 'Daily (Threatfeed)', 'threatfeed-wp' ),
+			'display'  => 'Daily (Threatfeed)',
+		);
+
+		$schedules['tfwp_weekly'] = array(
+			'interval' => WEEK_IN_SECONDS,
+			'display'  => 'Weekly (Threatfeed)',
 		);
 
 		return $schedules;
@@ -108,29 +116,33 @@ class TFWP_Install {
 	 */
 	public static function sync_intervals() {
 		return array(
-			'tfwp_15min'  => __( 'Every 15 minutes', 'threatfeed-wp' ),
-			'tfwp_hourly' => __( 'Hourly', 'threatfeed-wp' ),
-			'tfwp_6hours' => __( 'Every 6 hours', 'threatfeed-wp' ),
-			'tfwp_daily'  => __( 'Daily', 'threatfeed-wp' ),
+			'tfwp_15min'  => 'Every 15 minutes',
+			'tfwp_hourly' => 'Hourly',
+			'tfwp_6hours' => 'Every 6 hours',
+			'tfwp_daily'  => 'Daily',
 		);
 	}
 
+	/** Sites set up inside one network activation; the rest set themselves up on first use. */
+	const NETWORK_BATCH = 200;
+
 	public static function activate( $network_wide = false ) {
-		// Network activation runs this once, on the main site, and never creates
-		// the tables or cron events on the other sites -- so they would load a
-		// firewall with no blocklist and no sync, and look protected. Each site
-		// has its own tables, bans and settings, so it is activated per site.
+		// Network activation runs this once, on the main site. Every site keeps
+		// its own tables, bans, settings and schedule, so each one is set up in
+		// turn here. A network larger than the batch is finished by
+		// maybe_provision(), which each remaining site runs for itself.
 		if ( $network_wide && function_exists( 'is_multisite' ) && is_multisite() ) {
-			if ( function_exists( 'deactivate_plugins' ) && defined( 'TFWP_FILE' ) ) {
-				deactivate_plugins( plugin_basename( TFWP_FILE ), true, true );
-			}
-			wp_die(
-				esc_html( 'Threatfeed WP cannot be network-activated. Activate it on each site that should be protected: every site keeps its own blocklist, bans and settings.' ),
-				esc_html( 'Threatfeed WP' ),
-				array( 'back_link' => true )
-			);
+			self::each_site( array( __CLASS__, 'provision' ) );
+			return;
 		}
 
+		self::provision();
+	}
+
+	/**
+	 * Tables, the installer's own address, the schedule: one site's setup.
+	 */
+	public static function provision() {
 		self::create_tables();
 		self::seed_admin_allowlist();
 		self::schedule_events();
@@ -138,6 +150,118 @@ class TFWP_Install {
 		if ( self::schema_ready() ) {
 			update_option( self::DB_VERSION_OPTION, self::DB_VERSION, false );
 		}
+	}
+
+	/**
+	 * Is the plugin switched on for the whole network?
+	 */
+	public static function is_network_active() {
+		if ( ! function_exists( 'is_multisite' ) || ! is_multisite() || ! defined( 'TFWP_FILE' ) ) {
+			return false;
+		}
+		$active = (array) get_site_option( 'active_sitewide_plugins', array() );
+		return isset( $active[ plugin_basename( TFWP_FILE ) ] );
+	}
+
+	/**
+	 * Run something once inside each site of the network.
+	 *
+	 * @param callable $callback
+	 */
+	public static function each_site( $callback ) {
+		if ( ! function_exists( 'get_sites' ) ) {
+			call_user_func( $callback );
+			return;
+		}
+
+		$ids = get_sites(
+			array(
+				'fields' => 'ids',
+				'number' => self::NETWORK_BATCH,
+			)
+		);
+
+		foreach ( (array) $ids as $id ) {
+			switch_to_blog( (int) $id );
+			// Settings are cached per request and belong to the site they were
+			// read on.
+			TFWP_Settings::flush();
+			try {
+				call_user_func( $callback );
+			} finally {
+				restore_current_blog();
+				TFWP_Settings::flush();
+			}
+		}
+	}
+
+	/**
+	 * Multisite wiring. Called on every request; does nothing on a single site.
+	 */
+	public static function boot_network() {
+		if ( ! function_exists( 'is_multisite' ) || ! is_multisite() ) {
+			return;
+		}
+
+		add_action( 'switch_blog', array( 'TFWP_Settings', 'flush' ) );
+		add_filter( 'wpmu_drop_tables', array( __CLASS__, 'tables_of_deleted_site' ) );
+		add_action( 'wp_initialize_site', array( __CLASS__, 'on_new_site' ), 200 );
+		add_action( 'plugins_loaded', array( __CLASS__, 'maybe_provision' ), 2 );
+	}
+
+	/**
+	 * A site added to a network that has the plugin switched on for everyone.
+	 *
+	 * @param WP_Site $site
+	 */
+	public static function on_new_site( $site ) {
+		if ( ! self::is_network_active() || ! is_object( $site ) || empty( $site->blog_id ) ) {
+			return;
+		}
+
+		switch_to_blog( (int) $site->blog_id );
+		TFWP_Settings::flush();
+		try {
+			// Not provision(): whoever is creating the site is the network's
+			// administrator, and their address is no business of the new site's
+			// allowlist.
+			self::create_tables();
+			self::schedule_events();
+			if ( self::schema_ready() ) {
+				update_option( self::DB_VERSION_OPTION, self::DB_VERSION, false );
+			}
+		} finally {
+			restore_current_blog();
+			TFWP_Settings::flush();
+		}
+	}
+
+	/**
+	 * A site of a network-active install that was never set up: one beyond the
+	 * activation batch, or one whose setup failed. It sets itself up on its
+	 * first request, and maybe_upgrade() keeps the retries ten minutes apart.
+	 */
+	public static function maybe_provision() {
+		if ( (int) get_option( self::DB_VERSION_OPTION, 0 ) > 0 || ! self::is_network_active() ) {
+			return;
+		}
+		self::maybe_upgrade();
+	}
+
+	/**
+	 * WordPress drops a deleted site's own tables; ours go with them.
+	 *
+	 * @param string[] $tables
+	 * @return string[]
+	 */
+	public static function tables_of_deleted_site( $tables ) {
+		global $wpdb;
+
+		$tables = (array) $tables;
+		foreach ( array_merge( array_values( self::TABLES ), array( 'tfwp_blocklist_old' ) ) as $suffix ) {
+			$tables[] = $wpdb->prefix . $suffix;
+		}
+		return $tables;
 	}
 
 	/**
@@ -150,7 +274,7 @@ class TFWP_Install {
 	 * @return bool
 	 */
 	public static function schema_ready() {
-		foreach ( array( 'blocklist', 'events', 'bans', 'report_queue', 'log' ) as $short ) {
+		foreach ( array( 'blocklist', 'events', 'bans', 'report_queue', 'log', 'block_days', 'block_ips', 'rate' ) as $short ) {
 			if ( ! self::table_exists( $short ) ) {
 				return false;
 			}
@@ -165,7 +289,11 @@ class TFWP_Install {
 	 * something, so the blocklist, bans and report queue all survive it. Only
 	 * uninstall.php destroys data.
 	 */
-	public static function deactivate() {
+	public static function deactivate( $network_wide = false ) {
+		if ( $network_wide && function_exists( 'is_multisite' ) && is_multisite() ) {
+			self::each_site( array( __CLASS__, 'clear_events' ) );
+			return;
+		}
 		self::clear_events();
 	}
 
@@ -229,6 +357,9 @@ class TFWP_Install {
 		$bans         = self::table( 'bans' );
 		$report_queue = self::table( 'report_queue' );
 		$log          = self::table( 'log' );
+		$block_days   = self::table( 'block_days' );
+		$block_ips    = self::table( 'block_ips' );
+		$rate         = self::table( 'rate' );
 
 		$statements = array();
 
@@ -303,6 +434,44 @@ class TFWP_Install {
 			extra text NULL,
 			PRIMARY KEY  (id),
 			KEY ip_action_time (ip_text, action, created_at)
+		) {$charset};";
+
+		// What the firewall turned away, per day. A handful of rows a day, kept for
+		// over a year, so the dashboard has history the decision log cannot hold.
+		$statements[] = "CREATE TABLE {$block_days} (
+			day int(10) unsigned NOT NULL,
+			source varchar(20) NOT NULL,
+			action varchar(12) NOT NULL,
+			hits int(10) unsigned NOT NULL DEFAULT 0,
+			PRIMARY KEY  (day, source, action)
+		) {$charset};";
+
+		// One row per address turned away. pending_hits is the part of the total
+		// the server has not been told about; sending_hits is the part in a batch
+		// that has been sent and not yet acknowledged.
+		$statements[] = "CREATE TABLE {$block_ips} (
+			id bigint(20) unsigned NOT NULL AUTO_INCREMENT,
+			ip_text varchar(45) NOT NULL,
+			source varchar(20) NOT NULL DEFAULT '',
+			hits int(10) unsigned NOT NULL DEFAULT 0,
+			pending_hits int(10) unsigned NOT NULL DEFAULT 0,
+			sending_hits int(10) unsigned NOT NULL DEFAULT 0,
+			first_seen int(10) unsigned NOT NULL,
+			last_seen int(10) unsigned NOT NULL,
+			PRIMARY KEY  (id),
+			UNIQUE KEY ip (ip_text),
+			KEY last_seen (last_seen),
+			KEY pending (pending_hits)
+		) {$charset};";
+
+		// Requests per address in ten-second buckets, for the rate-limit jail.
+		// Holds a few minutes at most.
+		$statements[] = "CREATE TABLE {$rate} (
+			ip_text varchar(45) NOT NULL,
+			bucket int(10) unsigned NOT NULL,
+			hits int(10) unsigned NOT NULL DEFAULT 0,
+			PRIMARY KEY  (ip_text, bucket),
+			KEY bucket (bucket)
 		) {$charset};";
 
 		return $statements;
@@ -389,9 +558,12 @@ class TFWP_Install {
 			}
 		}
 
-		// A "Sync now" that was queued but has not run yet.
+		// A "Sync now" that was queued but has not run yet, and the weekly email,
+		// which is only scheduled while it is switched on.
 		if ( function_exists( 'wp_unschedule_hook' ) ) {
 			wp_unschedule_hook( 'tfwp_sync_now' );
+			wp_unschedule_hook( 'tfwp_weekly_summary' );
+			wp_unschedule_hook( 'tfwp_vuln_check' );
 		}
 	}
 
@@ -431,7 +603,7 @@ class TFWP_Install {
 		$now = time();
 
 		if ( self::table_exists( 'events' ) ) {
-			$retain = (int) apply_filters( 'tfwp_event_retention', 7 * DAY_IN_SECONDS );
+			$retain = (int) apply_filters( 'tfwp_event_retention', TFWP_Settings::event_retention() );
 			$events = self::table( 'events' );
 			$wpdb->query( $wpdb->prepare( "DELETE FROM {$events} WHERE created_at < %d", $now - max( HOUR_IN_SECONDS, $retain ) ) ); // phpcs:ignore WordPress.DB
 		}
@@ -446,6 +618,11 @@ class TFWP_Install {
 			// only makes every flush pay to skip it again.
 			$queue = self::table( 'report_queue' );
 			$wpdb->query( $wpdb->prepare( "DELETE FROM {$queue} WHERE created_at < %d", $now - ( 7 * DAY_IN_SECONDS ) ) ); // phpcs:ignore WordPress.DB
+		}
+
+		if ( self::table_exists( 'rate' ) ) {
+			$rate = self::table( 'rate' );
+			$wpdb->query( $wpdb->prepare( "DELETE FROM {$rate} WHERE bucket < %d", (int) floor( $now / 10 ) - 360 ) ); // phpcs:ignore WordPress.DB
 		}
 
 		TFWP_Failsafe::prune_log();

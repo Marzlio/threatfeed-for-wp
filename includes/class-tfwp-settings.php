@@ -25,6 +25,18 @@ class TFWP_Settings {
 		'lookup_ttl_listed'    => 43200, // 12 hours
 		'lookup_ttl_clean'     => 7200,  // 2 hours
 		'report_enabled'       => 1,
+		'report_blocks'        => 1,
+		'summary_email'        => 0,
+		'summary_recipients'   => '',
+		'log_max_rows'         => 5000,
+		'event_retention_days' => 7,
+		'blocked_countries'    => array(),
+		'country_scope'        => 'login',
+		'login_plain_errors'   => 1,
+		'login_attempts_notice' => 1,
+		'login_challenge'      => 0,
+		'vuln_check'           => 1,
+		'vuln_email'           => 0,
 		'allowlist'            => array(),
 		'block_message'        => 'Access denied.',
 		'jails'                => array(),
@@ -194,6 +206,21 @@ class TFWP_Settings {
 	public static function min_confidence() {
 		$value = (int) self::get( 'min_confidence', 90 );
 		return max( 0, min( 100, $value ) );
+	}
+
+	/**
+	 * Rows kept in the decision log.
+	 */
+	public static function log_max_rows() {
+		return max( 100, min( 200000, (int) self::get( 'log_max_rows', 5000 ) ) );
+	}
+
+	/**
+	 * Seconds a jail hit is kept for the admin screens. The jails themselves
+	 * only ever look at the last few minutes.
+	 */
+	public static function event_retention() {
+		return max( 1, min( 90, (int) self::get( 'event_retention_days', 7 ) ) ) * DAY_IN_SECONDS;
 	}
 
 	/**

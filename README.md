@@ -13,7 +13,23 @@ Two halves, which are useful independently:
   writes).
 - **Detection.** Five jails watch for failed logins, XML-RPC amplification, probe
   scanning, username enumeration and REST authentication abuse. A jail that
-  passes its threshold bans the address locally and reports it upstream.
+  passes its threshold bans the address locally and reports it upstream. A
+  sixth, the request rate limit, is off by default and bans locally only.
+
+Around those two:
+
+- **Counting.** Every request the firewall turns away is counted. The status
+  screen and a dashboard widget show the totals, a weekly email can summarise
+  them, and the Threatfeed server is told which listed addresses came back.
+  See [What was blocked](#what-was-blocked).
+- **Login hardening.** Two-factor codes for any account, an optional Turnstile
+  challenge, and login messages that do not confirm which usernames exist. See
+  [Login hardening](#login-hardening).
+- **Known vulnerabilities.** A daily check of the installed WordPress, plugin
+  and theme versions against published advisories. See
+  [Known vulnerabilities](#known-vulnerabilities).
+- **Country rule.** Optional, for the login paths only or the whole site. See
+  [Country rule and rate limit](#country-rule-and-rate-limit).
 
 ## What this is not
 
@@ -25,16 +41,13 @@ assumptions:
 - **Not a signature WAF.** There is no request-body inspection, no SQL injection
   or XSS rule set, no virtual patching of vulnerable plugins. Decisions are made
   about *addresses*, never about the contents of a request.
-- **Not a login hardener.** No two-factor authentication, no CAPTCHA, no password
-  policy, no login page renaming. It counts failed logins; it does not change how
-  logging in works.
+- **Not a password policy or a login page renamer.** It offers two-factor codes
+  and a challenge on the login form; it does not judge passwords or hide
+  `wp-login.php`.
 - **Not a file integrity monitor, not a backup tool, and not a substitute for
-  keeping WordPress, plugins and themes updated.** An address blocklist buys you
-  time against opportunistic traffic. It does nothing about a targeted attacker
-  or an unpatched vulnerability.
-
-It is also single-site only for now: multisite table and settings handling has
-not been done.
+  keeping WordPress, plugins and themes updated.** It tells you when an installed
+  version has a published vulnerability. It does not patch it, and it knows
+  nothing about a vulnerability nobody has published.
 
 ## Requirements
 
@@ -109,6 +122,11 @@ they liked.
 | `TFWP_CF_ACCOUNT_ID` | no | string | Cloudflare account id. Required for the Cloudflare export target. |
 | `TFWP_CF_LIST_ID` | no | string | Id of an existing Cloudflare IP list. Required for the Cloudflare export target. |
 | `TFWP_PLUGIN_DIR` | no | absolute path | Only for the [must-use loader](#must-use-loader-optional), when the plugin does not live in `wp-content/plugins/threatfeed-wp`. |
+| `TFWP_COUNTRY_HEADER` | no | header or server variable name | Where your CDN or web server states the visitor's country as a two-letter code, for example `CF-IPCountry`. Only name a header your front end overwrites on every request: it is believed as stated. |
+| `TFWP_TURNSTILE_SITE_KEY` | no | string | Cloudflare Turnstile site key. With the secret, makes the login challenge available. |
+| `TFWP_TURNSTILE_SECRET` | no | string | Cloudflare Turnstile secret key. |
+| `TFWP_DISABLE_2FA` | no | truthy | Stops asking for two-factor codes. The way back in when an authenticator is lost and no backup code is left. |
+| `TFWP_2FA_KEY` | no | long random string | Key the two-factor secrets are encrypted with. By default it is derived from the site's salts, so changing the salts means everyone enrols again; set this to keep the two independent. |
 
 Everything else — mode (unless pinned), confidence floor, sync interval, lookup
 TTLs, reporting, the allowlist, per-jail thresholds and the export configuration
@@ -292,6 +310,85 @@ and left alone for a day. To switch it off:
 add_filter( 'tfwp_heartbeat_enabled', '__return_false' );
 ```
 
+## What was blocked
+
+Every request the firewall turns away, or in monitor mode would have, is
+counted: per day and per reason (shared blocklist, live lookup, local ban,
+country rule, rate limit), and per address. **Threatfeed → Status** opens with
+the totals, a 30-day chart and the addresses that came back most; the same
+figures are on the WordPress dashboard. `wp tfwp blocks` prints them.
+
+Daily totals are kept for 400 days and per-address counts for 30.
+
+**Sent to the server.** For addresses that were blocked *because Threatfeed
+listed them*, the address and the number of requests are sent with the
+heartbeat. That tells the server its list is being hit, which nothing else can.
+These are counts, not accusations: they never add an address to a feed, never
+raise its confidence and never enter the approval queue. Bans your own jails
+made, the country rule and the rate limit are not sent this way. Switch it off
+under Threatfeed → Settings (*Report blocked requests*); the counting on the
+site carries on.
+
+**Weekly email.** Off by default. Threatfeed → Settings → *Summary email and
+history* sends the week's totals, the busiest addresses and any known vulnerabilities to
+the site's admin address or the recipients you list. `wp tfwp summary` prints
+it, `--send` sends it now.
+
+## Login hardening
+
+**Two-factor codes.** Any user can switch it on for their own account under
+Users → Profile: scan the code with an authenticator app, confirm with one
+code, keep the ten backup codes. From then on the login form asks for a code.
+Standard TOTP, so any authenticator works. Secrets are encrypted in the
+database and backup codes are stored as hashes.
+
+- Application passwords are not asked for a code; that is what they are for.
+  XML-RPC and REST logins with the account's real password are refused for an
+  enrolled user, with a message saying to use an application password.
+- Ten wrong codes lock the second step for that account for fifteen minutes.
+- Lost authenticator: `wp tfwp twofactor disable <user>`, or
+  `define( 'TFWP_DISABLE_2FA', true );` in `wp-config.php` to get in and fix it.
+- The kill switch stops the code being asked for, like everything else.
+
+**Login challenge.** With `TFWP_TURNSTILE_SITE_KEY` and `TFWP_TURNSTILE_SECRET`
+set, Threatfeed → Settings → *Login protection* can put a Cloudflare Turnstile challenge on the login
+form. If Cloudflare cannot be reached the login is allowed: an outage must not
+lock everyone out.
+
+**Messages.** By default a failed login says the same thing whether the
+username exists or not, shows how many attempts are left before the address is
+banned, and a banned visitor is told for how long.
+
+## Known vulnerabilities
+
+Once a day, and shortly after anything is installed or updated, the plugin
+sends the names and versions of WordPress, the installed plugins and the
+installed themes to your Threatfeed server, which answers with the published
+vulnerabilities that affect those versions. Findings appear on the status
+screen, the dashboard widget and as an admin notice, with the version that
+fixes each one where there is one. An email on new findings is optional.
+
+Plugins and themes that declare an update source other than wordpress.org are
+left out, so private code is not named to anyone. The server asks the public
+WPVulnerability database and caches the answers; your sites never contact it
+directly. `wp tfwp vulnerabilities --check` asks now. Switch the whole thing off
+under Threatfeed → Settings.
+
+## Country rule and rate limit
+
+**Country rule.** Threatfeed → Settings → *Country rule* takes a list of two-letter codes and a
+scope: the login paths only (the default) or the whole site. The country comes
+from `TFWP_COUNTRY_HEADER` if you have a CDN or web server that states it,
+otherwise from the Threatfeed server's answer to a live lookup, which only
+happens on the login paths. So "whole site" needs the header. A visitor whose
+country is unknown is let through, and the screen refuses to save a list that
+contains the country you are connecting from.
+
+**Rate limit.** A sixth jail, off by default: more than 240 requests a minute
+from one address that is not signed in is banned for ten minutes. Search engine
+crawlers that prove who they are by reverse DNS are exempt. These bans are
+local and are not reported upstream: speed alone is not evidence of an attack.
+
 ## Rollout: monitor then enforce
 
 Monitor mode is the default and reaches exactly the same decisions as enforce
@@ -351,7 +448,18 @@ nothing runs. On a low-traffic site that means:
 - and on a *busy* site the opposite problem applies: an unlucky visitor pays for
   a 6MB feed download inside their page load.
 
-Replace it with a real cron entry. Disable WP-Cron in `wp-config.php`:
+**The plugin covers for a dead scheduler, up to a point.** When one of its own
+events is more than twenty minutes late it concludes nothing is running the
+schedule and does the work itself on the next request that reaches PHP: after
+the response has been sent where the server allows it (PHP-FPM), otherwise in a
+request the site makes to itself, so no visitor waits for it. It tries at most
+once every five minutes, and the status screen and the heartbeat both say when
+this is happening. It still needs a visit to arrive, and a page cache that
+answers without running PHP hides visits from it, so it is a safety net and not
+a replacement. `add_filter( 'tfwp_cron_rescue', '__return_false' );` turns it
+off.
+
+Replace WP-Cron with a real cron entry. Disable it in `wp-config.php`:
 
 ```php
 define( 'DISABLE_WP_CRON', true );
@@ -387,6 +495,26 @@ Notes that matter:
 - If you drive the event queue with `wp cron event run`, the sync interval comes
   from the settings screen. If you schedule `wp tfwp sync` directly, the crontab
   is the schedule and the setting only affects the WP-Cron fallback.
+
+## Multisite
+
+The plugin can be activated for one site of a network or for the whole network.
+Either way each site is its own installation: its own blocklist tables, bans,
+allowlist, settings, schedule and status screen. A ban on one site is not a ban
+on another.
+
+- Network activation sets up every existing site (the first 200 at once, the
+  rest on their first request) and every site created afterwards. Deleting a
+  site drops its tables.
+- The `wp-config.php` constants, including the API key and the kill switch,
+  apply to every site.
+- Each site syncs its own copy of the blocklist. On a large network that is a
+  lot of rows; the [edge export](#edge-export-optional) from one site is the
+  better way to protect all of them.
+- Sites of a subdirectory network report as `example.com/site`, so the server
+  can tell them apart.
+- User accounts belong to the network, and so does two-factor enrolment.
+- With WP-CLI, pass `--url=` to choose the site.
 
 ## Must-use loader (optional)
 
@@ -562,6 +690,10 @@ wp tfwp allowlist list|add|remove [<ip>]            Read or edit the never-block
 wp tfwp report-flush [--limit=]                     Send the queued reports now
 wp tfwp export [--target=] [--dry-run]              Push the blocklist to the edge
 wp tfwp export-status [--target=] [--format=]       Outcome of the last export run
+wp tfwp blocks [--flush]                            What was turned away; --flush sends the counts now
+wp tfwp summary [--send]                            The weekly summary, printed or emailed
+wp tfwp vulnerabilities [--check] [--show]          Known vulnerabilities in what is installed
+wp tfwp twofactor status | disable <user>           Who uses two-factor; switch it off for one account
 wp tfwp disable | wp tfwp enable                    Create or remove the kill-switch file
 ```
 
@@ -599,10 +731,16 @@ Tables (all prefixed with your `$table_prefix`):
 | --- | --- |
 | `tfwp_blocklist` | Synced ranges as `VARBINARY(16)` start/end pairs |
 | `tfwp_blocklist_import` | Staging table; exists only during an import |
-| `tfwp_events` | One row per detected hit, pruned after 7 days |
+| `tfwp_events` | One row per detected hit, pruned after 7 days (a setting, 1 to 90) |
 | `tfwp_bans` | One row per banned address, with expiry. Empty in monitor mode |
 | `tfwp_report_queue` | Deduplicated pending reports |
-| `tfwp_log` | The decision log. One row per decision, the same decision about the same address at most once a minute, pruned daily to 5,000 rows |
+| `tfwp_log` | The decision log. One row per decision, the same decision about the same address at most once a minute, pruned daily to 5,000 rows (a setting) |
+| `tfwp_block_days` | Requests turned away per day and reason, kept 400 days |
+| `tfwp_block_ips` | Requests turned away per address, kept 30 days |
+| `tfwp_rate` | Short-lived request counters for the rate limit |
+
+User meta `tfwp_2fa_*` holds each enrolled user's encrypted two-factor secret
+and hashed backup codes. Uninstalling removes it.
 
 For IPv6 the events and bans tables hold the /64, not the single address.
 

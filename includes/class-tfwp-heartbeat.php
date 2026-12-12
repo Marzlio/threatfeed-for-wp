@@ -64,6 +64,11 @@ class TFWP_Heartbeat {
 	 * @return array {sent:bool, message:string}
 	 */
 	public static function send() {
+		// A plugin update that adds a table only creates it on an administrator's
+		// next visit. A site nobody signs in to would run the new code against
+		// the old schema indefinitely, so the timer checks as well.
+		TFWP_Install::maybe_upgrade();
+
 		if ( ! self::is_enabled() ) {
 			return self::result( false, 'Heartbeat is disabled, unconfigured or halted by the kill switch.' );
 		}
@@ -112,6 +117,8 @@ class TFWP_Heartbeat {
 		$sync   = TFWP_Sync::state();
 		$report = TFWP_Reporter::state();
 		$age    = TFWP_Sync::feed_age();
+		$today  = TFWP_Stats::totals( 1 );
+		$week   = TFWP_Stats::totals( 7 );
 
 		$breakers = array();
 		foreach ( array( 'feed', 'lookup', 'report' ) as $bucket ) {
@@ -142,6 +149,18 @@ class TFWP_Heartbeat {
 			'wp_version'          => isset( $wp_version ) ? (string) $wp_version : '',
 			'php_version'         => PHP_MAJOR_VERSION . '.' . PHP_MINOR_VERSION,
 			'multisite'           => function_exists( 'is_multisite' ) && is_multisite(),
+			// Counts only. Which addresses were turned away travels separately,
+			// and only when reporting is on.
+			'blocked_today'       => (int) $today['blocked'],
+			'blocked_7d'          => (int) $week['blocked'],
+			'would_block_7d'      => (int) $week['would_block'],
+			'blocked_ips_7d'      => TFWP_Stats::address_count( time() - 7 * DAY_IN_SECONDS ),
+			'block_reporting'     => TFWP_Stats::reporting_enabled(),
+			'vulnerable_items'    => class_exists( 'TFWP_Vulnerabilities' ) ? count( TFWP_Vulnerabilities::findings() ) : 0,
+			'two_factor_users'    => class_exists( 'TFWP_Login' ) ? TFWP_Login::enrolled_count() : 0,
+			// True when the plugin had to run its own schedule in the last day:
+			// the site's cron is not doing it.
+			'cron_rescued'        => class_exists( 'TFWP_Cron' ) && TFWP_Cron::recently_rescued(),
 		);
 	}
 

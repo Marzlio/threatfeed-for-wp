@@ -91,6 +91,7 @@ class TFWP_Jail_Manager {
 			new TFWP_Jail_Path_Scan(),
 			new TFWP_Jail_User_Enum(),
 			new TFWP_Jail_REST_Abuse(),
+			new TFWP_Jail_Rate_Limit(),
 		);
 
 		/**
@@ -697,7 +698,7 @@ class TFWP_Jail_Manager {
 		$now = time();
 
 		$ban_retention = (int) apply_filters( 'tfwp_ban_retention', self::BAN_RETENTION );
-		$event_keep    = (int) apply_filters( 'tfwp_event_retention', self::EVENT_RETENTION );
+		$event_keep    = (int) apply_filters( 'tfwp_event_retention', TFWP_Settings::event_retention() );
 
 		$bans   = self::prune( 'bans', 'expires_at', $now - max( 3600, $ban_retention ) );
 		$events = self::prune( 'events', 'created_at', $now - max( 3600, $event_keep ) );

@@ -113,5 +113,19 @@ foreach ( array( 'mark.svg', 'wordmark.svg', 'menu-icon.svg', 'icon-128.png', 'i
 }
 check( 'the About tab has no guide of its own', '' === TFWP_Docs::page_for_tab( 'about' ) );
 
+// Pictures in the guides: each one named must ship, and only those render.
+$pictures = 0;
+foreach ( glob( dirname( __DIR__ ) . '/docs/*.md' ) as $guide_file ) {
+	if ( preg_match_all( '/!\[[^\]]*\]\(([^)\s]+)\)/', (string) file_get_contents( $guide_file ), $found ) ) {
+		foreach ( $found[1] as $picture ) {
+			++$pictures;
+			check( basename( $guide_file ) . " picture $picture ships", is_readable( dirname( __DIR__ ) . '/docs/' . $picture ) );
+		}
+	}
+}
+check( 'the guides have pictures', $pictures >= 5 );
+check( 'a picture in a guide is rendered', false !== strpos( TFWP_Docs::html( 'firewall', $base ), '<img class="tfwp-doc-img"' ) );
+check( 'the README pictures ship', 5 === preg_match_all( '/\]\((docs\/images\/[a-z-]+\.png)\)/', (string) file_get_contents( dirname( __DIR__ ) . '/README.md' ), $readme_pics ) && array() === array_filter( $readme_pics[1], static function ( $p ) { return ! is_readable( dirname( __DIR__ ) . '/' . $p ); } ) );
+
 echo $fail ? "\n$fail FAILED\n" : "\nall passed\n";
 exit( $fail ? 1 : 0 );

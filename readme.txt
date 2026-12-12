@@ -3,7 +3,7 @@ Tags: security, firewall, blocklist, two-factor, login security
 Requires at least: 5.8
 Tested up to: 7.1
 Requires PHP: 7.4
-Stable tag: 0.2.5
+Stable tag: 0.2.6
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -94,6 +94,9 @@ Only if you configure the Cloudflare edge export. The blocklist addresses are se
 
 == Changelog ==
 
+= 0.2.6 =
+* Added: screenshots in the guides and a Screenshots tab in "View details".
+
 = 0.2.5 =
 * Added: an About tab with what the plugin does, who makes it, the version, links and the licence.
 * Changed: the Threatfeed shield and wordmark replace the generic shield icon.
@@ -126,6 +129,10 @@ Only if you configure the Cloudflare edge export. The blocklist addresses are se
 The full notes for every version are in CHANGELOG.md and under Threatfeed → Status → Documentation → Changelog.
 
 == Upgrade Notice ==
+
+= 0.2.6 =
+
+Adds screenshots to the guides. Nothing to do after updating.
 
 = 0.2.5 =
 

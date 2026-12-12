@@ -1,5 +1,7 @@
 # The firewall
 
+![The Firewall tab: tools to test or block an address, and the addresses banned by this site](images/firewall-bans.png)
+
 The firewall decides, for each request, whether the address it came from should
 be turned away. It answers with a 403 and the block message; in monitor mode it
 records the decision and lets the request through.

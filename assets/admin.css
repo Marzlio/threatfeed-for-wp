@@ -1356,3 +1356,12 @@
 .tfwp-grid > div > .tfwp-card:last-child {
 	margin-bottom: 0;
 }
+
+.tfwp-doc .tfwp-doc-img {
+	display: block;
+	max-width: 100%;
+	height: auto;
+	margin: 4px 0 8px;
+	border: 1px solid var(--tfwp-line);
+	border-radius: 6px;
+}

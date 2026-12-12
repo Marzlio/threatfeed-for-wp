@@ -423,6 +423,20 @@ class TFWP_Docs {
 
 		$text = esc_html( $text );
 
+		// Pictures that ship in docs/images. Anything else written as an image
+		// is reduced to its text, so a guide can never load a file from another
+		// site.
+		$text = preg_replace_callback(
+			'/!\[([^\]]*)\]\((images\/[a-z0-9-]+\.(?:png|jpg))\)/',
+			static function ( $m ) use ( &$spans ) {
+				$src     = ( function_exists( 'plugins_url' ) && defined( 'TFWP_FILE' ) ) ? plugins_url( 'docs/' . $m[2], TFWP_FILE ) : $m[2];
+				$spans[] = '<img class="tfwp-doc-img" src="' . esc_url( $src ) . '" alt="' . esc_attr( html_entity_decode( $m[1], ENT_QUOTES ) ) . '" loading="lazy" />';
+				return "\x1A" . ( count( $spans ) - 1 ) . "\x1A";
+			},
+			$text
+		);
+		$text = preg_replace( '/!\[([^\]]*)\]\([^)\s]+\)/', '$1', $text );
+
 		$text = preg_replace_callback(
 			'/\[([^\]]+)\]\(([^)\s]+)\)/',
 			static function ( $m ) use ( $base_url ) {

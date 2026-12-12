@@ -35,6 +35,19 @@ Around those two:
   the country taken from Cloudflare, your web server or the Threatfeed server.
   See [Country rule](docs/country-rule.md).
 
+## Screenshots
+
+| | |
+|---|---|
+| ![Overview tab](docs/images/overview.png) **Overview.** What was blocked, a 30-day chart and anything that needs attention. | ![Activity tab](docs/images/activity.png) **Activity.** Every decision, with the address, the reason and the path. |
+| ![Banned addresses](docs/images/firewall-bans.png) **Firewall.** Test or block an address, and see the addresses this site has banned. | ![Country rule settings](docs/images/country-rule.png) **Country rule.** A block list and an allow list, with a picker that finds countries as you type. |
+
+Every setting has an "i" that says what it does, what is recommended and the default:
+
+![Help panel beside a setting](docs/images/help-panel.png)
+
+The addresses in these pictures are sample data from ranges reserved for documentation.
+
 ## What this is not
 
 It is worth being clear about the gaps, because the name "firewall" invites

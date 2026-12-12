@@ -5,6 +5,17 @@ those notes are what a site shows under "View details" before it updates. Keep
 the entries short and written for a site owner: what changes for them, and what
 stays off until they switch it on.
 
+## 0.2.6
+
+### Added
+
+- **Pictures in the guides.** The getting started, firewall, admin screens, country rule and configuration guides each open with a screenshot of the screen they describe. The pictures ship with the plugin; nothing is loaded from another site.
+- **A Screenshots tab in "View details"**, next to Description and Changelog.
+
+### After updating
+
+Nothing to do.
+
 ## 0.2.5
 
 ### Added

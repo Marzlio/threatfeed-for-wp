@@ -1,5 +1,7 @@
 # Getting started
 
+![The Overview tab: totals, a 30-day chart and what needs attention](images/overview.png)
+
 Install the plugin as described in the [README](../README.md#install), then follow this rollout. The plugin starts in monitor mode on purpose: it reaches every decision and records it, and blocks nothing until you say so.
 
 ## Rollout: monitor then enforce

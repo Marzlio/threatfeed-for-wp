@@ -1,5 +1,7 @@
 # Country rule
 
+![The Country rule settings: two lists, with a picker that finds countries as you type](images/country-rule.png)
+
 "Nobody in this business logs in from outside the country" is a rule many
 small sites can honestly state, and it removes most credential stuffing at a
 stroke. The country rule decides who gets in by country. It has two lists, kept

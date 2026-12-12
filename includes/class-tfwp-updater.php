@@ -294,6 +294,7 @@ class TFWP_Updater {
 			'sections'      => array(
 				'description'  => self::description_html(),
 				'installation' => self::installation_html(),
+				'screenshots'  => self::screenshots_html(),
 				'changelog'    => '' !== $notes
 					? self::notes_html( $notes )
 					: '<p>See the release notes on GitHub.</p>',
@@ -342,7 +343,29 @@ class TFWP_Updater {
 	/**
 	 * @return string
 	 */
+	private static function screenshots_html() {
+		$shots = array(
+			'overview.png'      => 'Overview: what was blocked, a 30-day chart and anything that needs attention.',
+			'firewall-bans.png' => 'Firewall: test or block an address, and see the addresses this site has banned.',
+			'activity.png'      => 'Activity: every decision, with the address, the reason and the path.',
+			'country-rule.png'  => 'Country rule: a block list and an allow list, with a picker that finds countries as you type.',
+			'help-panel.png'    => 'Every setting has an "i" that says what it does, what is recommended and the default.',
+		);
+		$html  = '<ol>';
+		foreach ( $shots as $file => $caption ) {
+			$url   = plugins_url( 'docs/images/' . $file, TFWP_FILE );
+			$html .= '<li><a href="' . esc_url( $url ) . '"><img src="' . esc_url( $url ) . '" alt="' . esc_attr( $caption ) . '" /></a><p>' . esc_html( $caption ) . '</p></li>';
+		}
+		return $html . '</ol>';
+	}
+
+	/**
+	 * How to install, for the details popup.
+	 *
+	 * @return string
+	 */
 	private static function installation_html() {
+
 		return '<ol>'
 			. '<li>Add the server address and client token to <code>wp-config.php</code>, as shown in <code>wp-config.sample.php</code>.</li>'
 			. '<li>Activate the plugin. It starts in monitor mode and blocks nothing yet.</li>'

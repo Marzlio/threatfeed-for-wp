@@ -68,6 +68,9 @@ function esc_html( $text ) {
 function esc_url( $url ) {
 	return htmlspecialchars( (string) $url, ENT_QUOTES, 'UTF-8' );
 }
+function esc_attr( $text ) {
+	return htmlspecialchars( (string) $text, ENT_QUOTES, "UTF-8" );
+}
 
 require __DIR__ . '/../includes/class-tfwp-updater.php';
 

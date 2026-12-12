@@ -1,5 +1,7 @@
 # Admin screens
 
+![The Activity tab: every decision with its address, reason and path](images/activity.png)
+
 **Threatfeed → Status** is seven tabs under one header that always shows the mode
 (Enforcing, Monitor mode or Switched off):
 

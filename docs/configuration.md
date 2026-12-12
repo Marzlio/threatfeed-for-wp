@@ -1,5 +1,7 @@
 # Configuration reference
 
+![The i button beside a setting opens what it does, the recommended value and the default](images/help-panel.png)
+
 Two places hold configuration. `wp-config.php` holds anything that decides who the plugin trusts or where it sends data, so that a database compromise cannot change it. The Settings screen holds everything else.
 
 ## wp-config.php constants

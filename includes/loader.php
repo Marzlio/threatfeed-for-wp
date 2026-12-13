@@ -31,6 +31,7 @@ if ( ! function_exists( 'tfwp_load_core' ) ) {
 		require_once $dir . 'class-tfwp-api.php';
 		require_once $dir . 'class-tfwp-stats.php';
 		require_once $dir . 'class-tfwp-country.php';
+		require_once $dir . 'class-tfwp-crawlers.php';
 		require_once $dir . 'class-tfwp-firewall.php';
 		require_once $dir . 'class-tfwp-install.php';
 	}

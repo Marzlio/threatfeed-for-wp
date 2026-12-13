@@ -5,6 +5,17 @@ those notes are what a site shows under "View details" before it updates. Keep
 the entries short and written for a site owner: what changes for them, and what
 stays off until they switch it on.
 
+## 0.2.8
+
+### Added
+
+- **A crawler rule.** Threatfeed → Settings → *Crawler rule* can turn away three groups of crawlers, each ticked on its own: SEO and marketing crawlers (Semrush, Ahrefs, DotBot, MJ12bot and similar), AI crawlers (GPTBot, ClaudeBot, CCBot, Bytespider and similar), and search engines other than Google, Bing and DuckDuckGo (Baidu, Yandex and similar). Nothing is ticked until you tick it. A crawler is recognised by the name it gives, so one that pretends to be a browser is not caught. The rule follows the site's mode, and while the site enforces, robots.txt also asks those crawlers to stay away.
+- **The diagnostics file shows how the plugin is set up.** It now lists every setting, each jail's thresholds and which `wp-config.php` constants are set. Addresses on the allowlist and email recipients are shown as a count only, and a constant only as set or not set.
+
+### After updating
+
+Nothing to do. The crawler rule stays off until you tick a group.
+
 ## 0.2.7
 
 ### Added

@@ -246,6 +246,9 @@ class TFWP_Admin {
 
 		$notices = array_merge( $notices, self::save_countries( $post ) );
 
+		$crawlers = ( isset( $post['tfwp_crawler_groups'] ) && is_array( $post['tfwp_crawler_groups'] ) ) ? array_keys( array_filter( $post['tfwp_crawler_groups'] ) ) : array();
+		TFWP_Settings::set( 'crawler_groups', TFWP_Crawlers::clean_groups( $crawlers ) );
+
 		$message = isset( $post['tfwp_block_message'] ) ? sanitize_text_field( (string) $post['tfwp_block_message'] ) : '';
 		TFWP_Settings::set( 'block_message', '' === $message ? 'Access denied.' : substr( $message, 0, 200 ) );
 
@@ -2672,6 +2675,7 @@ class TFWP_Admin {
 
 		self::settings_login();
 		self::settings_countries();
+		self::settings_crawlers();
 		self::settings_jails();
 		self::settings_export();
 
@@ -2840,6 +2844,25 @@ class TFWP_Admin {
 				: 'With Threatfeed as the source, "Every request" still only acts on logins, XML-RPC and REST writes.'
 		);
 
+		echo '</tbody></table>';
+	}
+
+	private static function settings_crawlers() {
+		$enabled = TFWP_Crawlers::enabled();
+
+		echo '<h2>Crawler rule</h2>';
+		echo '<table class="form-table" role="presentation"><tbody>';
+		echo '<tr><th scope="row">Turn away' . TFWP_Help::button( 'tfwp_crawler_groups' ) . '</th><td><fieldset><legend class="screen-reader-text">Crawlers to turn away</legend>'; // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped -- button() escapes.
+
+		foreach ( TFWP_Crawlers::groups() as $key => $group ) {
+			echo '<p style="margin:0 0 10px"><label>' . self::checkbox_input( 'tfwp_crawler_groups[' . $key . ']', in_array( $key, $enabled, true ) ) . ' <strong>' . esc_html( $group['label'] ) . '</strong></label>'; // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped -- checkbox_input() escapes.
+			echo '<br /><span class="description">' . esc_html( $group['note'] ) . '</span></p>';
+		}
+
+		echo '<p class="description">A crawler is recognised by the name it gives, so one that pretends to be a browser is not caught by this rule. '
+			. 'While the site enforces, robots.txt also asks these crawlers to stay away. In monitor mode nothing is turned away and the activity log shows what would have been. '
+			. 'A page cache or CDN that answers before WordPress does is not covered.</p>';
+		echo '</fieldset></td></tr>';
 		echo '</tbody></table>';
 	}
 

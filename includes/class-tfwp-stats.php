@@ -31,7 +31,7 @@ if ( ! defined( 'ABSPATH' ) ) {
 class TFWP_Stats {
 
 	/** Sources as stored. The cached and the live lookup are one thing to a reader. */
-	const SOURCES = array( 'blocklist', 'lookup', 'local_ban', 'country', 'rate_limit' );
+	const SOURCES = array( 'blocklist', 'lookup', 'local_ban', 'country', 'rate_limit', 'crawler' );
 
 	/** Sources whose addresses came from the Threatfeed server, and go back to it as sightings. */
 	const FEED_SOURCES = array( 'blocklist', 'lookup' );

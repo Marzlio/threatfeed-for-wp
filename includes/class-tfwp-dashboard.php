@@ -29,6 +29,7 @@ class TFWP_Dashboard {
 		'local_ban'  => 'Banned by this site',
 		'country'    => 'Country rule',
 		'rate_limit' => 'Rate limit',
+		'crawler'    => 'Crawler rule',
 	);
 
 	public static function boot() {

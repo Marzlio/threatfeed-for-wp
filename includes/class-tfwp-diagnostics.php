@@ -424,14 +424,106 @@ class TFWP_Diagnostics {
 			'Vulnerable items found' => class_exists( 'TFWP_Vulnerabilities' ) ? count( TFWP_Vulnerabilities::findings() ) : 0,
 			'Users with two-factor'  => class_exists( 'TFWP_Login' ) ? TFWP_Login::enrolled_count() : 0,
 			'Edge export targets'    => empty( TFWP_Export::targets() ) ? 'none' : implode( ', ', TFWP_Export::targets() ),
-			'Country rule mode'      => (string) TFWP_Settings::get( 'country_mode', 'block' ),
-			'Country rule scope'     => (string) TFWP_Settings::get( 'country_scope', 'login' ),
-			'Countries on the rule'  => count( (array) TFWP_Settings::get( 'blocked_countries', array() ) ) + count( (array) TFWP_Settings::get( 'allowed_countries', array() ) ),
-			'Country lookup source'  => (string) TFWP_Settings::get( 'country_source', 'threatfeed' ),
 			'Allowlist entries'      => count( (array) TFWP_Settings::allowlist() ),
 		);
 
+		$sections['Settings'] = self::settings( TFWP_Settings::all() );
+
+		$rows = array();
+		foreach ( TFWP_Jail_Manager::jails() as $name => $jail ) {
+			$rows[] = array(
+				'jail'         => (string) $name,
+				'enabled'      => (bool) $jail->is_enabled(),
+				'monitor_only' => (bool) $jail->config( 'monitor_only', 0 ),
+				'threshold'    => (int) $jail->threshold(),
+				'window_s'     => (int) $jail->window(),
+				'ban_s'        => (int) $jail->ban_ttl(),
+				'ban_max_s'    => (int) $jail->ban_ttl_max(),
+				'escalate'     => (int) $jail->config( 'escalate', 4 ),
+			);
+		}
+		$sections['Jail settings'] = array( 'table' => $rows );
+
+		$sections['Set in wp-config.php'] = self::constants();
+
 		return $sections;
+	}
+
+	/** Settings whose value is one of a few fixed words, or a name the administrator chose from a list. */
+	const PLAIN_SETTINGS = array( 'mode', 'sync_interval', 'country_mode', 'country_unknown', 'country_scope', 'country_source', 'country_header' );
+
+	/** Settings that are lists of short codes, safe to print. */
+	const CODE_LISTS = array( 'blocked_countries', 'allowed_countries', 'crawler_groups', 'export_targets' );
+
+	/**
+	 * The stored settings, as they can be shown.
+	 *
+	 * Written to refuse by default. A number or an on/off value is printed. A
+	 * word is printed only for the settings named above, whose values are fixed
+	 * choices. Every other text is reduced to "set" or "empty", and every other
+	 * list to how many entries it has: the allowlist holds addresses, the
+	 * recipients are people, and a setting added later might hold anything.
+	 *
+	 * @param array $all TFWP_Settings::all().
+	 * @return array<string,mixed>
+	 */
+	public static function settings( array $all ) {
+		$out = array();
+
+		foreach ( $all as $key => $value ) {
+			$key = (string) $key;
+
+			if ( 'jails' === $key ) {
+				// Has its own table, with the jail's defaults filled in.
+				continue;
+			}
+
+			if ( in_array( $key, self::CODE_LISTS, true ) ) {
+				$codes = array();
+				foreach ( is_array( $value ) ? $value : explode( ',', (string) $value ) as $code ) {
+					$code = trim( (string) $code );
+					if ( preg_match( '/^[A-Za-z0-9_-]{1,20}$/', $code ) ) {
+						$codes[] = $code;
+					}
+				}
+				$out[ $key ] = empty( $codes ) ? 'none' : implode( ' ', $codes );
+			} elseif ( 'block_message' === $key ) {
+				$out[ $key ] = ( 'Access denied.' === (string) $value ) ? 'default' : 'custom';
+			} elseif ( is_array( $value ) ) {
+				$out[ $key ] = count( $value ) . ( 1 === count( $value ) ? ' entry' : ' entries' );
+			} elseif ( is_bool( $value ) || is_int( $value ) || is_float( $value ) || ( is_string( $value ) && preg_match( '/^-?\d{1,12}$/', $value ) ) ) {
+				$out[ $key ] = is_bool( $value ) ? $value : (string) $value;
+			} elseif ( in_array( $key, self::PLAIN_SETTINGS, true ) && preg_match( '/^[A-Za-z0-9_-]{1,64}$/', (string) $value ) ) {
+				$out[ $key ] = (string) $value;
+			} else {
+				$out[ $key ] = ( '' === trim( (string) $value ) ) ? 'empty' : 'set';
+			}
+		}
+
+		ksort( $out );
+
+		return $out;
+	}
+
+	/**
+	 * Which wp-config.php constants are set. Never what they are set to,
+	 * except the mode, which is one of two words.
+	 *
+	 * @return array<string,mixed>
+	 */
+	public static function constants() {
+		$out = array();
+
+		foreach ( array( 'TFWP_MODE', 'TFWP_ALLOWLIST', 'TFWP_TRUSTED_PROXIES', 'TFWP_CLIENT_IP_HEADER', 'TFWP_COUNTRY_HEADER', 'TFWP_ALLOW_HTTP_API', 'TFWP_DISABLE', 'TFWP_DISABLE_UPDATES', 'TFWP_DISABLE_2FA', 'TFWP_2FA_KEY', 'TFWP_TURNSTILE_SITE_KEY', 'TFWP_TURNSTILE_SECRET', 'TFWP_REPORT_ALERT_TO', 'TFWP_EXPORT_NGINX_PATH', 'TFWP_DATA_DIR' ) as $name ) {
+			$held         = defined( $name ) ? constant( $name ) : null;
+			$out[ $name ] = ! ( null === $held || false === $held || '' === $held || array() === $held );
+		}
+
+		if ( $out['TFWP_MODE'] ) {
+			$out['TFWP_MODE'] = TFWP_Settings::mode();
+		}
+
+		return $out;
 	}
 
 	/**

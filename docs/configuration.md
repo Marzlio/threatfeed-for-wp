@@ -154,6 +154,16 @@ header that holds the country. `TFWP_COUNTRY_HEADER` overrides the choice.
 
 The full guide is [Country rule](country-rule.md).
 
+### Crawler rule
+
+| Setting | Default | Recommended | What it does |
+|---|---|---|---|
+| Turn away | Nothing ticked | Nothing ticked | Turns away crawlers that name themselves, in three groups: SEO and marketing crawlers, AI crawlers, and search engines other than Google, Bing and DuckDuckGo. Each group is ticked on its own. Tick a group only when those crawlers cost the site more than they bring. SEO and AI crawlers are safe to turn away on most sites. Tick other search engines only if nobody finds the site through them. |
+
+Three tick boxes: **SEO and marketing crawlers**, **AI crawlers** and **Other
+search engines**. See [The firewall](firewall.md#crawler-rule) for which
+crawlers are in each and what the rule cannot catch.
+
 ### Jails
 
 One row per jail, with these columns:

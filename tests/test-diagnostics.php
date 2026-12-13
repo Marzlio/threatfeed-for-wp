@@ -85,6 +85,37 @@ check( 'no request path, reason or username column is read', ! preg_match( '/SEL
 check( 'every listed address goes through the mask', 1 === substr_count( $source, "['ip_text']" ) && false !== strpos( $source, "self::mask_ip( \$row['ip_text'] )" ) );
 check( 'it writes nothing to the database', ! preg_match( '/\b(INSERT|UPDATE|DELETE|REPLACE)\b\s/', $source ) && false === strpos( $source, 'update_option' ) && false === strpos( $source, 'set_transient' ) );
 
+echo "== settings ==\n";
+$shown = TFWP_Diagnostics::settings(
+	array(
+		'mode'               => 'enforce',
+		'min_confidence'     => 90,
+		'lookup_ttl_listed'  => '43200',
+		'summary_recipients' => 'owner@client-site.example, it@client-site.example',
+		'allowlist'          => array( '203.0.113.77', '198.51.100.0/24' ),
+		'block_message'      => 'Go away, says client-site.example',
+		'blocked_countries'  => array( 'RU', 'KP', 'https://client-site.example' ),
+		'crawler_groups'     => array( 'seo', 'ai' ),
+		'country_header'     => 'CF-IPCountry',
+		'country_source'     => 'see https://client-site.example',
+		'export_cf_zone'     => 'abcdef0123456789',
+		'something_new'      => array( 'secret-a', 'secret-b', 'secret-c' ),
+		'jails'              => array( 'login_fail' => array( 'threshold' => 3 ) ),
+	)
+);
+$flat  = TFWP_Diagnostics::render( array( 'Settings' => $shown ) );
+check( 'a fixed choice is shown', 'enforce' === $shown['mode'] && 'CF-IPCountry' === $shown['country_header'] );
+check( 'a number is shown, stored as text or not', 90 == $shown['min_confidence'] && '43200' === $shown['lookup_ttl_listed'] );
+check( 'country codes and crawler groups are listed', 'RU KP' === $shown['blocked_countries'] && 'seo ai' === $shown['crawler_groups'] );
+check( 'the allowlist is a count', '2 entries' === $shown['allowlist'] );
+check( 'the recipients are only set or empty', 'set' === $shown['summary_recipients'] );
+check( 'the block message is only default or custom', 'custom' === $shown['block_message'] );
+check( 'a fixed choice holding something else is not printed', 'set' === $shown['country_source'] );
+check( 'a setting nobody listed is not printed', 'set' === $shown['export_cf_zone'] && '3 entries' === $shown['something_new'] );
+check( 'jails are left to their own table', ! isset( $shown['jails'] ) );
+check( 'no address, name or secret reaches the file', false === strpos( $flat, 'client-site' ) && false === strpos( $flat, '203.0' ) && false === strpos( $flat, 'secret' ) && false === strpos( $flat, 'abcdef' ) );
+check( 'a constant is only ever set or not set', false !== strpos( $source, "\$out[ \$name ] = ! ( null === \$held" ) );
+
 echo "== wiring ==\n";
 $admin = (string) file_get_contents( TFWP_DIR . 'includes/class-tfwp-admin.php' );
 $main  = (string) file_get_contents( TFWP_DIR . 'threatfeed-wp.php' );

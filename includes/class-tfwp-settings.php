@@ -37,6 +37,7 @@ class TFWP_Settings {
 		'country_scope'         => 'login',
 		'country_source'        => 'threatfeed',
 		'country_header'        => 'TF_COUNTRY',
+		'crawler_groups'        => array(),
 		'login_plain_errors'    => 1,
 		'login_attempts_notice' => 1,
 		'login_challenge'       => 0,

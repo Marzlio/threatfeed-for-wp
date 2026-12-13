@@ -21,20 +21,54 @@ In this order, stopping at the first that applies:
    The answer is cached, so a returning address costs nothing, and a cached
    "listed" answer blocks that address on any request.
 5. **Country rule.** If you have set one. See [Country rule](country-rule.md).
+6. **Crawler rule.** If you have ticked a group. See [Crawler rule](#crawler-rule)
+   below.
 
 The reason for a block is recorded in the activity log and counted under one of
-five headings: shared blocklist, live lookup, local ban, country rule, rate
-limit.
+six headings: shared blocklist, live lookup, local ban, country rule, rate
+limit, crawler rule.
 
-The firewall makes decisions about *addresses*, never about the contents of a
-request. It is not a signature WAF and does not inspect request bodies.
+Apart from the crawler rule, which reads the name a crawler gives, the firewall
+makes decisions about *addresses*, never about the contents of a request. It is
+not a signature WAF and does not inspect request bodies.
+
+## Crawler rule
+
+Off until you tick a group under Threatfeed → Settings → *Crawler rule*. Some
+sites want every crawler; others only pay for their traffic. Each site chooses.
+
+| Group | Crawlers |
+|---|---|
+| SEO and marketing crawlers | SemrushBot, SiteAuditBot, AhrefsBot, AhrefsSiteAudit, DotBot, rogerbot, MJ12bot, BLEXBot, DataForSeoBot, SEOkicks, serpstatbot, Barkrowler, MegaIndex, linkdexbot, ZoominfoBot |
+| AI crawlers | GPTBot, OAI-SearchBot, ClaudeBot, Claude-Web, anthropic-ai, CCBot, Bytespider, PerplexityBot, Amazonbot, meta-externalagent, Diffbot, cohere-ai, ImagesiftBot, Omgilibot, Timpibot, YouBot, AI2Bot |
+| Other search engines | Baiduspider, Yandex, Sogou, PetalBot, SeznamBot, 360Spider, YisouSpider, coccocbot, Naver Yeti |
+
+Google, Bing and DuckDuckGo are in no group and cannot be turned away by this
+rule.
+
+What to know before ticking a group:
+
+- **A crawler is recognised by the name it gives.** One that pretends to be a
+  browser is not caught here. The blocklist, the jails and the rate limit are
+  for those.
+- **It follows the site's mode.** In monitor mode nothing is turned away and
+  the activity log shows what would have been.
+- **robots.txt is always let through.** While the site enforces, the
+  robots.txt that WordPress writes also asks the crawlers in the ticked groups
+  to stay away, along with `Google-Extended` and `Applebot-Extended` for the
+  AI group. A robots.txt file on disk is served by the web server and is not
+  changed.
+- **A page cache or CDN that answers before WordPress is not covered.** Block
+  the same crawlers there as well if most pages are served from a cache.
+- **Nothing is sent to the Threatfeed server.** These blocks are counted on
+  the site only, and a crawler's address is never reported as an attacker.
 
 
 ## What was blocked
 
 Every request the firewall turns away, or in monitor mode would have, is
 counted: per day and per reason (shared blocklist, live lookup, local ban,
-country rule, rate limit), and per address. **Threatfeed → Status** opens with
+country rule, rate limit, crawler rule), and per address. **Threatfeed → Status** opens with
 the totals, a 30-day chart and the addresses that came back most; the same
 figures are on the WordPress dashboard. `wp tfwp blocks` prints them.
 
@@ -45,7 +79,7 @@ listed them*, the address and the number of requests are sent with the
 heartbeat. That tells the server its list is being hit, which nothing else can.
 These are counts, not accusations: they never add an address to a feed, never
 raise its confidence and never enter the approval queue. Bans your own jails
-made, the country rule and the rate limit are not sent this way. Switch it off
+made, the country rule, the crawler rule and the rate limit are not sent this way. Switch it off
 under Threatfeed → Settings (*Report blocked requests*); the counting on the
 site carries on.
 

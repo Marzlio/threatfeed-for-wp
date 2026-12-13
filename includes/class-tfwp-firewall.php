@@ -12,6 +12,8 @@
  *   4. local blocklist      one indexed range query
  *   5. cached lookup        free, already answered
  *   6. live lookup          only for requests worth a round trip
+ *   7. country rule         where the request comes from
+ *   8. crawler rule         what the request says it is
  *
  * In monitor mode the same decision is reached and recorded, then the request is
  * allowed through, so the log shows exactly what enforcement would have done.
@@ -173,6 +175,15 @@ class TFWP_Firewall {
 		$country = TFWP_Country::verdict( $ip, self::is_high_value() );
 		if ( '' !== $country ) {
 			return self::deny( 'country', TFWP_Country::reason( $country ), self::RETRY_AFTER );
+		}
+
+		// A crawler is known by what the request says, not by its address, so
+		// this only has an answer for the visitor making the current request.
+		if ( TFWP_IP::client_ip() === $ip ) {
+			$crawler = TFWP_Crawlers::verdict();
+			if ( '' !== $crawler ) {
+				return self::deny( 'crawler', $crawler, self::RETRY_AFTER );
+			}
 		}
 
 		return $allow;

@@ -101,7 +101,7 @@ check( 'the guide states the right number of codes', false !== strpos( $guide, '
 echo "== help beside each setting ==\n";
 $items = TFWP_Help::items();
 $pages = TFWP_Docs::pages();
-check( 'there is help for the settings', count( $items ) >= 36 );
+check( 'there is help for the settings', count( $items ) >= 37 );
 
 $thin = array();
 $lost = array();

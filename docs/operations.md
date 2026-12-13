@@ -35,10 +35,15 @@ other way.
 
 The file holds versions, sync and report state, jail strikes and bans per day,
 firewall blocks per day for thirty days, the scheduled tasks and when each is
-next due, and the size of each table. It holds counts, settings and timings
-only:
+next due, the size of each table, and how the plugin is set up: every setting,
+each jail's thresholds, and which `wp-config.php` constants are set. It holds
+counts, settings and timings only:
 
-- no API key, secret or `wp-config.php` value;
+- no API key or secret, and for a `wp-config.php` constant only whether it is
+  set, never its value (the mode is the one exception: `monitor` or
+  `enforce`);
+- the country codes on the country rule, but for the allowlist and the email
+  recipients only how many entries there are;
 - no username, email address or request path;
 - not the site's name or address, and any address in a stored error message is
   replaced with `<url>` or `<host>`;

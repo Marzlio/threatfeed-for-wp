@@ -247,6 +247,16 @@ class TFWP_Help {
 				'doc'         => 'country-rule',
 			),
 
+			// Crawler rule.
+			'tfwp_crawler_groups'        => array(
+				'title'       => 'Turn away',
+				'what'        => 'Turns away crawlers that name themselves, in three groups: SEO and marketing crawlers, AI crawlers, and search engines other than Google, Bing and DuckDuckGo. Each group is ticked on its own.',
+				'recommended' => 'Nothing ticked',
+				'why'         => 'Tick a group only when those crawlers cost the site more than they bring. SEO and AI crawlers are safe to turn away on most sites. Tick other search engines only if nobody finds the site through them.',
+				'default'     => 'Nothing ticked',
+				'doc'         => 'firewall',
+			),
+
 			// Jails.
 			'tfwp_jail_enabled'          => array(
 				'title'       => 'Enabled',

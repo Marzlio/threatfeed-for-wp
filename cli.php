@@ -120,6 +120,23 @@ class TFWP_CLI {
 	}
 
 	/**
+	 * Prints the diagnostics file: counts, settings and timings, nothing private.
+	 *
+	 * The same text as Threatfeed → Status → Diagnostics → Download diagnostics.
+	 *
+	 * ## EXAMPLES
+	 *
+	 *     wp tfwp diagnostics > threatfeed-diagnostics.txt
+	 *
+	 * @param array $args
+	 * @param array $assoc_args
+	 */
+	public function diagnostics( $args, $assoc_args ) {
+		unset( $args, $assoc_args );
+		WP_CLI::line( rtrim( TFWP_Diagnostics::render( TFWP_Diagnostics::collect() ) ) );
+	}
+
+	/**
 	 * Shows what the firewall has turned away, and sends the counts upstream.
 	 *
 	 * ## OPTIONS

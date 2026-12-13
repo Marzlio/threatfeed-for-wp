@@ -1,0 +1,104 @@
+<?php
+// The diagnostics file: what it prints and what it must never print. Run:
+//   docker run --rm -v "$PWD":/app -w /app php:8.3-cli php tests/test-diagnostics.php
+define( 'ABSPATH', '/tmp/' );
+define( 'TFWP_DIR', dirname( __DIR__ ) . '/' );
+
+require __DIR__ . '/../includes/class-tfwp-diagnostics.php';
+
+$fail = 0;
+function check( $label, $cond ) {
+	global $fail;
+	echo ( $cond ? 'PASS' : 'FAIL' ) . "  $label\n";
+	if ( ! $cond ) {
+		++$fail;
+	}
+}
+
+echo "== addresses ==\n";
+check( 'an IPv4 address keeps its first two numbers', '203.0.x.x' === TFWP_Diagnostics::mask_ip( '203.0.113.77' ) );
+check( 'an IPv6 address keeps its first two groups', '2001:db8:x' === TFWP_Diagnostics::mask_ip( '2001:db8:85a3::8a2e:370:7334' ) );
+check( 'a short IPv6 address is still cut', '0:0:x' === TFWP_Diagnostics::mask_ip( '::1' ) );
+check( 'anything else is dropped whole', 'x' === TFWP_Diagnostics::mask_ip( 'not an address' ) );
+
+echo "== free text ==\n";
+$error = "cURL error 28: Operation timed out after 10001 ms for https://feed.client-site.example/api/client/feed?token=abc123\n(see /var/www/client-site/wp-content/debug.log, admin@client-site.example)";
+$clean = TFWP_Diagnostics::scrub( $error );
+check( 'the reason survives', false !== strpos( $clean, 'cURL error 28: Operation timed out after 10001 ms' ) );
+check( 'the URL and its token are gone', false === strpos( $clean, 'client-site' ) && false === strpos( $clean, 'abc123' ) );
+check( 'the path is gone', false === strpos( $clean, 'wp-content' ) && false !== strpos( $clean, '<path>' ) );
+check( 'the email address is gone', false !== strpos( $clean, '<email>' ) );
+check( 'it is one line', false === strpos( $clean, "\n" ) );
+check( 'a bare host name is replaced', 'Could not resolve host: <host>' === TFWP_Diagnostics::scrub( 'Could not resolve host: feed.client-site.example' ) );
+check( 'a host with a port is replaced', false === strpos( TFWP_Diagnostics::scrub( 'connect to db.internal.example:3306 failed' ), 'internal' ) );
+check( 'a Windows path is replaced', false === strpos( TFWP_Diagnostics::scrub( 'cannot write C:\\inetpub\\site\\uploads\\tfwp' ), 'inetpub' ) );
+check( 'a version number is left alone', '0.2.7' === TFWP_Diagnostics::scrub( '0.2.7' ) && '8.3.14' === TFWP_Diagnostics::scrub( '8.3.14' ) );
+check( 'a time is left alone', '2026-12-13 07:04' === TFWP_Diagnostics::scrub( '2026-12-13 07:04' ) );
+check( 'a status is left alone', 'ok' === TFWP_Diagnostics::scrub( 'ok' ) && '304 not modified' === TFWP_Diagnostics::scrub( '304 not modified' ) );
+check( 'long text is cut', strlen( TFWP_Diagnostics::scrub( str_repeat( 'word ', 200 ) ) ) <= 300 );
+
+echo "== values ==\n";
+check( 'true and false read as yes and no', 'yes' === TFWP_Diagnostics::scalar( true ) && 'no' === TFWP_Diagnostics::scalar( false ) );
+check( 'a list is joined', 'feed, report' === TFWP_Diagnostics::scalar( array( 'feed', 'report' ) ) );
+check( 'no time reads as never', 'never' === TFWP_Diagnostics::utc( 0 ) );
+check( 'a time is given in UTC', '2026-12-13 07:04' === TFWP_Diagnostics::utc( gmmktime( 7, 4, 30, 12, 13, 2026 ) ) );
+
+echo "== the file ==\n";
+$text = TFWP_Diagnostics::render(
+	array(
+		'Blocklist sync' => array(
+			'Ranges stored' => 556377,
+			'Last error'    => 'HTTP 503 from https://feed.client-site.example/api',
+			'Stale'         => false,
+		),
+		'Bans per day'   => array(
+			'table' => array(
+				array(
+					'day'  => '2026-12-12',
+					'jail' => 'login_fail',
+					'bans' => 3,
+				),
+				array(
+					'day'  => '2026-12-13',
+					'jail' => 'path_scan',
+					'bans' => 11,
+				),
+			),
+		),
+		'Report queue'   => array( 'table' => array() ),
+		'Empty'          => array(),
+	)
+);
+check( 'it says what it holds at the top', 0 === strpos( $text, "Threatfeed WP diagnostics\nCounts, settings and timings only." ) );
+check( 'a section has a heading', false !== strpos( $text, "\n== Blocklist sync ==\n" ) );
+check( 'keys line up', false !== strpos( $text, "Ranges stored  556377\nLast error     HTTP 503 from <url>\nStale          no\n" ) );
+check( 'a table has a header and aligned rows', false !== strpos( $text, "day         jail        bans\n2026-12-12  login_fail  3\n2026-12-13  path_scan   11\n" ) );
+check( 'an empty table says so', false !== strpos( $text, "== Report queue ==\n(nothing)\n" ) );
+check( 'an empty section says so', false !== strpos( $text, "== Empty ==\n(nothing)\n" ) );
+check( 'nothing from the site address is in it', false === strpos( $text, 'client-site' ) );
+
+echo "== what is collected ==\n";
+$source = (string) file_get_contents( TFWP_DIR . 'includes/class-tfwp-diagnostics.php' );
+check( 'the API key value is never read into the file', ! preg_match( '/=>\s*(?:\(string\)\s*)?TFWP_API_KEY\b/', $source ) && ! preg_match( '/=>\s*(?:\(string\)\s*)?TFWP_API_URL\b/', $source ) );
+check( 'the site address is never read', false === strpos( $source, 'home_url' ) && false === strpos( $source, 'site_url' ) && false === strpos( $source, 'source_host' ) && false === strpos( $source, 'HTTP_HOST' ) );
+check( 'no request path, reason or username column is read', ! preg_match( '/SELECT[^;]*\b(uri|context|reason|extra|evidence|user_login)\b/i', $source ) );
+check( 'every listed address goes through the mask', 1 === substr_count( $source, "['ip_text']" ) && false !== strpos( $source, "self::mask_ip( \$row['ip_text'] )" ) );
+check( 'it writes nothing to the database', ! preg_match( '/\b(INSERT|UPDATE|DELETE|REPLACE)\b\s/', $source ) && false === strpos( $source, 'update_option' ) && false === strpos( $source, 'set_transient' ) );
+
+echo "== wiring ==\n";
+$admin = (string) file_get_contents( TFWP_DIR . 'includes/class-tfwp-admin.php' );
+$main  = (string) file_get_contents( TFWP_DIR . 'threatfeed-wp.php' );
+$beat  = (string) file_get_contents( TFWP_DIR . 'includes/class-tfwp-heartbeat.php' );
+check( 'the class is loaded', false !== strpos( $main, "includes/class-tfwp-diagnostics.php" ) );
+check( 'the download is an admin action behind the capability and nonce check', false !== strpos( $admin, "case 'download_diagnostics':" ) && strpos( $admin, "case 'download_diagnostics':" ) > strpos( $admin, 'check_admin_referer( self::NONCE' ) );
+check( 'the Diagnostics tab has the button', false !== strpos( $admin, "self::action_button( 'download_diagnostics', 'Download diagnostics' )" ) );
+
+// The server keeps at most 40 status keys and drops the rest without a word.
+preg_match( '/public static function status\(\).*?\n\t}\n/s', $beat, $m );
+preg_match_all( "/^\t\t\t'([a-z0-9_]+)'\s+=>/m", $m[0], $keys );
+check( 'the heartbeat sends the three jail counts', ! array_diff( array( 'jail_strikes_7d', 'jail_bans_7d', 'reports_queued_7d' ), $keys[1] ) );
+check( 'the heartbeat stays under the 40 keys the server keeps (' . count( $keys[1] ) . ')', count( $keys[1] ) > 25 && count( $keys[1] ) <= 40 );
+check( 'no heartbeat key is sent twice', count( $keys[1] ) === count( array_unique( $keys[1] ) ) );
+
+echo $fail ? "\n$fail FAILED\n" : "\nall passed\n";
+exit( $fail ? 1 : 0 );

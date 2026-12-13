@@ -127,7 +127,19 @@ class TFWP_Heartbeat {
 			}
 		}
 
+		// Whether the jails are tripping, so staff need not ask for a diagnostics file.
+		$jails = class_exists( 'TFWP_Diagnostics' )
+			? TFWP_Diagnostics::jail_week()
+			: array(
+				'jail_strikes_7d'   => 0,
+				'jail_bans_7d'      => 0,
+				'reports_queued_7d' => 0,
+			);
+
 		return array(
+			'jail_strikes_7d'     => (int) $jails['jail_strikes_7d'],
+			'jail_bans_7d'        => (int) $jails['jail_bans_7d'],
+			'reports_queued_7d'   => (int) $jails['reports_queued_7d'],
 			'mode'                => TFWP_Settings::mode(),
 			'min_confidence'      => TFWP_Settings::min_confidence(),
 			'blocklist_rows'      => (int) $sync['rows'],

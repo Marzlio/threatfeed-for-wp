@@ -1,0 +1,551 @@
+<?php
+/**
+ * A diagnostics file the site owner can download and hand to support.
+ *
+ * Most hosts give no shell, so the only way to learn what the plugin's own
+ * tables hold is for the plugin to say so. The file is plain text and holds
+ * counts, settings and timings only:
+ *
+ * - no API key, no secret and no wp-config constant value;
+ * - no username, email address or request path;
+ * - not the site's name or address, and every URL in a stored error message
+ *   is replaced before it is written;
+ * - attacker addresses cut down to their network (first two numbers of an
+ *   IPv4 address, first two groups of an IPv6 one).
+ *
+ * Nothing here writes to the database and nothing is sent anywhere: the file
+ * goes to the browser of the administrator who asked for it.
+ */
+
+if ( ! defined( 'ABSPATH' ) ) {
+	exit;
+}
+
+class TFWP_Diagnostics {
+
+	/** How far back the per-day tables go, in days. */
+	const DAYS = 30;
+
+	/* ---------------------------------------------------------------- output */
+
+	/**
+	 * Send the file to the browser and stop.
+	 */
+	public static function download() {
+		$body = self::render( self::collect() );
+
+		nocache_headers();
+		header( 'Content-Type: text/plain; charset=utf-8' );
+		header( 'Content-Disposition: attachment; filename="threatfeed-diagnostics-' . gmdate( 'Ymd-Hi' ) . '.txt"' );
+		header( 'Content-Length: ' . strlen( $body ) );
+		header( 'X-Content-Type-Options: nosniff' );
+
+		echo $body; // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped -- text/plain attachment, not HTML.
+		exit;
+	}
+
+	/**
+	 * Turn collected sections into the text file.
+	 *
+	 * @param array $sections title => rows. A row list is either key => value
+	 *                        pairs or, under the key 'table', a list of rows
+	 *                        that share their keys.
+	 * @return string
+	 */
+	public static function render( array $sections ) {
+		$out   = array();
+		$out[] = 'Threatfeed WP diagnostics';
+		$out[] = 'Counts, settings and timings only. No keys, usernames, request paths or site address.';
+		$out[] = 'Times are UTC.';
+
+		foreach ( $sections as $title => $rows ) {
+			$out[] = '';
+			$out[] = '== ' . $title . ' ==';
+
+			if ( ! is_array( $rows ) || empty( $rows ) ) {
+				$out[] = '(nothing)';
+				continue;
+			}
+
+			if ( isset( $rows['table'] ) && is_array( $rows['table'] ) ) {
+				foreach ( self::table_lines( $rows['table'] ) as $line ) {
+					$out[] = $line;
+				}
+				continue;
+			}
+
+			$width = 0;
+			foreach ( $rows as $key => $value ) {
+				$width = max( $width, strlen( (string) $key ) );
+			}
+			foreach ( $rows as $key => $value ) {
+				$out[] = str_pad( (string) $key, $width ) . '  ' . self::scalar( $value );
+			}
+		}
+
+		return implode( "\n", $out ) . "\n";
+	}
+
+	/**
+	 * @param array[] $rows
+	 * @return string[]
+	 */
+	private static function table_lines( array $rows ) {
+		if ( empty( $rows ) ) {
+			return array( '(nothing)' );
+		}
+
+		$columns = array_keys( (array) reset( $rows ) );
+		$widths  = array();
+		foreach ( $columns as $column ) {
+			$widths[ $column ] = strlen( (string) $column );
+		}
+
+		$cells = array();
+		foreach ( $rows as $row ) {
+			$line = array();
+			foreach ( $columns as $column ) {
+				$text              = self::scalar( isset( $row[ $column ] ) ? $row[ $column ] : '' );
+				$line[ $column ]   = $text;
+				$widths[ $column ] = max( $widths[ $column ], strlen( $text ) );
+			}
+			$cells[] = $line;
+		}
+
+		$lines  = array();
+		$header = array();
+		foreach ( $columns as $column ) {
+			$header[] = str_pad( (string) $column, $widths[ $column ] );
+		}
+		$lines[] = rtrim( implode( '  ', $header ) );
+
+		foreach ( $cells as $line ) {
+			$padded = array();
+			foreach ( $columns as $column ) {
+				$padded[] = str_pad( $line[ $column ], $widths[ $column ] );
+			}
+			$lines[] = rtrim( implode( '  ', $padded ) );
+		}
+
+		return $lines;
+	}
+
+	/**
+	 * One value as one line of text, with anything that names a place removed.
+	 *
+	 * @param mixed $value
+	 * @return string
+	 */
+	public static function scalar( $value ) {
+		if ( is_bool( $value ) ) {
+			return $value ? 'yes' : 'no';
+		}
+		if ( null === $value ) {
+			return '-';
+		}
+		if ( is_array( $value ) ) {
+			$value = implode( ', ', array_map( 'strval', $value ) );
+		}
+
+		return self::scrub( (string) $value );
+	}
+
+	/**
+	 * Remove URLs, host names, email addresses and file paths from free text
+	 * such as a stored error message, and keep it on one line.
+	 *
+	 * @param string $text
+	 * @return string
+	 */
+	public static function scrub( $text ) {
+		$text = preg_replace( '/\s+/', ' ', (string) $text );
+		$text = preg_replace( '#[a-z][a-z0-9+.-]*://[^\s"\'<>)]+#i', '<url>', $text );
+		$text = preg_replace( '/[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}/i', '<email>', $text );
+		$text = preg_replace( '#(?<![\w<])(?:[A-Za-z]:)?(?:[\\\\/][\w.@-]+){2,}[\\\\/]?#', '<path>', $text );
+		$text = preg_replace( '/\b(?:[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.)+(?:[a-z]{2,24})\b(?::\d+)?/i', '<host>', $text );
+
+		return trim( substr( (string) $text, 0, 300 ) );
+	}
+
+	/**
+	 * An address cut down to the network it is in.
+	 *
+	 * @param string $ip
+	 * @return string
+	 */
+	public static function mask_ip( $ip ) {
+		$ip = trim( (string) $ip );
+
+		if ( preg_match( '/^(\d{1,3})\.(\d{1,3})\.\d{1,3}\.\d{1,3}$/', $ip, $m ) ) {
+			return $m[1] . '.' . $m[2] . '.x.x';
+		}
+		if ( false !== strpos( $ip, ':' ) ) {
+			$groups = explode( ':', $ip );
+			$first  = ( '' === $groups[0] ) ? '0' : $groups[0];
+			$second = ( isset( $groups[1] ) && '' !== $groups[1] ) ? $groups[1] : '0';
+			return $first . ':' . $second . ':x';
+		}
+
+		return 'x';
+	}
+
+	/**
+	 * A Unix time as a UTC date and time, or "never".
+	 *
+	 * @param int $timestamp
+	 * @return string
+	 */
+	public static function utc( $timestamp ) {
+		$timestamp = (int) $timestamp;
+		return ( $timestamp > 0 ) ? gmdate( 'Y-m-d H:i', $timestamp ) : 'never';
+	}
+
+	/* ------------------------------------------------------------- heartbeat */
+
+	/**
+	 * Three figures the server is sent with each check-in, so staff can see
+	 * whether the jails on a site are tripping without asking for this file.
+	 *
+	 * @return array {jail_strikes_7d, jail_bans_7d, reports_queued_7d}
+	 */
+	public static function jail_week() {
+		global $wpdb;
+
+		$cutoff = time() - 7 * DAY_IN_SECONDS;
+		$out    = array(
+			'jail_strikes_7d'   => 0,
+			'jail_bans_7d'      => 0,
+			'reports_queued_7d' => 0,
+		);
+
+		$tables = array(
+			'jail_strikes_7d'   => TFWP_Install::table( 'events' ),
+			'jail_bans_7d'      => TFWP_Install::table( 'bans' ),
+			'reports_queued_7d' => TFWP_Install::table( 'report_queue' ),
+		);
+
+		$suppress = $wpdb->suppress_errors( true );
+		foreach ( $tables as $key => $table ) {
+			if ( '' === $table ) {
+				continue;
+			}
+			// phpcs:ignore WordPress.DB.DirectDatabaseQuery, WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- custom table, name from $wpdb->prefix.
+			$out[ $key ] = (int) $wpdb->get_var( $wpdb->prepare( "SELECT COUNT(*) FROM {$table} WHERE created_at >= %d", $cutoff ) );
+		}
+		$wpdb->suppress_errors( $suppress );
+
+		return $out;
+	}
+
+	/* ------------------------------------------------------------ collection */
+
+	/**
+	 * Everything the file holds, as sections.
+	 *
+	 * @return array
+	 */
+	public static function collect() {
+		global $wp_version, $wpdb;
+
+		$sections = array();
+
+		$sections['Installation'] = array(
+			'Generated'           => self::utc( time() ),
+			'Plugin version'      => defined( 'TFWP_VERSION' ) ? TFWP_VERSION : '?',
+			'WordPress'           => isset( $wp_version ) ? (string) $wp_version : '?',
+			'PHP'                 => PHP_VERSION,
+			'Database'            => method_exists( $wpdb, 'db_version' ) ? (string) $wpdb->db_version() : '?',
+			'Multisite'           => function_exists( 'is_multisite' ) && is_multisite(),
+			'Mode'                => TFWP_Settings::mode(),
+			'Confidence floor'    => TFWP_Settings::min_confidence(),
+			'Kill switch on'      => TFWP_Failsafe::is_disabled(),
+			'API address set'     => defined( 'TFWP_API_URL' ) && '' !== (string) TFWP_API_URL,
+			'API key set'         => defined( 'TFWP_API_KEY' ) && '' !== (string) TFWP_API_KEY,
+			'Must-use loader'     => defined( 'WPMU_PLUGIN_DIR' ) && file_exists( WPMU_PLUGIN_DIR . '/tfwp-loader.php' ),
+			'Trusted proxies set' => ! empty( TFWP_Settings::trusted_proxies() ),
+			'Memory limit'        => (string) ini_get( 'memory_limit' ),
+			'Max execution time'  => (string) ini_get( 'max_execution_time' ),
+		);
+
+		$sync                       = TFWP_Sync::state();
+		$age                        = TFWP_Sync::feed_age();
+		$sections['Blocklist sync'] = array(
+			'Ranges stored'      => TFWP_Store::count(),
+			'Last import'        => self::utc( $sync['last_run'] ),
+			'Last checked'       => self::utc( $sync['last_checked'] ),
+			'Last successful'    => self::utc( $sync['last_success'] ),
+			'Last status'        => (string) $sync['last_status'],
+			'Last error'         => (string) $sync['last_error'],
+			'Failed in a row'    => (int) $sync['failures'],
+			'Feed age (seconds)' => ( null === $age ) ? 'unknown' : (int) $age,
+			'Stale'              => TFWP_Sync::is_stale(),
+			'Verified'           => (bool) $sync['verified'],
+			'Unparseable lines'  => (int) $sync['last_skipped'],
+			'Duration (seconds)' => round( (float) $sync['duration'], 2 ),
+		);
+
+		$breakers = array();
+		foreach ( array( 'feed', 'lookup', 'report' ) as $bucket ) {
+			if ( TFWP_API::breaker_open( $bucket ) ) {
+				$breakers[] = $bucket;
+			}
+		}
+		$heartbeat                  = TFWP_Heartbeat::state();
+		$sections['Server contact'] = array(
+			'Heartbeat on'           => TFWP_Heartbeat::is_enabled(),
+			'Heartbeat last attempt' => self::utc( $heartbeat['last_attempt'] ),
+			'Heartbeat last success' => self::utc( $heartbeat['last_success'] ),
+			'Heartbeat last message' => (string) $heartbeat['last_message'],
+			'Circuit breakers open'  => empty( $breakers ) ? 'none' : implode( ', ', $breakers ),
+			'Live lookups on'        => (bool) TFWP_Settings::get( 'lookup_enabled', 1 ),
+		);
+
+		$report                                        = TFWP_Reporter::state();
+		$oldest                                        = TFWP_Reporter::oldest_pending_age();
+		$sections['Reporting']                         = array(
+			'Enabled'                      => TFWP_Reporter::is_enabled(),
+			'Waiting to send'              => TFWP_Reporter::queue_size(),
+			'Oldest waiting (seconds)'     => ( null === $oldest ) ? '-' : (int) $oldest,
+			'Last flush'                   => self::utc( $report['last_run'] ),
+			'Last successful flush'        => self::utc( $report['last_success'] ),
+			'Sent in last flush'           => (int) $report['last_sent'],
+			'Accepted in last flush'       => (int) $report['last_accepted'],
+			'Rejected in last flush'       => (int) $report['last_rejected'],
+			'Last error'                   => (string) $report['last_error'],
+			'Block counts sent to server'  => TFWP_Stats::reporting_enabled(),
+			'Block counts waiting to send' => TFWP_Stats::pending_hits(),
+		);
+		$week_jails                                    = self::jail_week();
+		$sections['Reporting']['Jail strikes, 7 days'] = (int) $week_jails['jail_strikes_7d'];
+		$sections['Reporting']['Jail bans, 7 days']    = (int) $week_jails['jail_bans_7d'];
+		$sections['Reporting']['Reports queued, 7 days'] = (int) $week_jails['reports_queued_7d'];
+
+		$sections['Report queue by category'] = array( 'table' => self::queue_by_category() );
+
+		$jails = array();
+		foreach ( TFWP_Jail_Manager::activity( 7 * DAY_IN_SECONDS ) as $name => $row ) {
+			$jails[] = array(
+				'jail'      => $name,
+				'enabled'   => (bool) $row['enabled'],
+				'enforces'  => (bool) $row['enforces'],
+				'threshold' => (int) $row['threshold'],
+				'window_s'  => (int) $row['window'],
+				'ban_s'     => (int) $row['ban_ttl'],
+				'strikes'   => (int) $row['hits'],
+				'weight'    => (int) $row['weight'],
+				'addresses' => (int) $row['addresses'],
+				'bans'      => (int) $row['bans'],
+				'last_seen' => self::utc( $row['last_seen'] ),
+			);
+		}
+		$sections['Jails, last 7 days'] = array( 'table' => $jails );
+
+		$counts                = TFWP_Jail_Manager::counts();
+		$sections['Ban table'] = array(
+			'Active now'               => (int) $counts['bans_active'],
+			'Made in the last 24 h'    => (int) $counts['bans_24h'],
+			'Rows stored'              => (int) $counts['bans_stored'],
+			'Strikes in the last 24 h' => (int) $counts['events_24h'],
+			'Strikes kept for (days)'  => (int) round( TFWP_Settings::event_retention() / DAY_IN_SECONDS ),
+			'Last cleanup'             => self::utc( $counts['last_cleanup'] ),
+		);
+
+		$sections['Jail strikes per day (as far back as they are kept)'] = array(
+			'table' => self::per_day( 'events', 'jail', 'strikes' ),
+		);
+		$sections['Bans per day (as far back as they are kept)']         = array(
+			'table' => self::per_day( 'bans', 'jail', 'bans' ),
+		);
+
+		$blocks = array();
+		foreach ( TFWP_Stats::series( self::DAYS ) as $day => $hits ) {
+			$day      = (string) $day;
+			$blocks[] = array(
+				'day'    => substr( $day, 0, 4 ) . '-' . substr( $day, 4, 2 ) . '-' . substr( $day, 6, 2 ),
+				'blocks' => (int) $hits,
+			);
+		}
+		$sections[ 'Firewall blocks per day, last ' . self::DAYS . ' days' ] = array( 'table' => $blocks );
+
+		$week                                = TFWP_Stats::totals( 7 );
+		$sections['Firewall blocks, 7 days'] = array(
+			'Blocked'             => (int) $week['blocked'],
+			'Would have blocked'  => (int) $week['would_block'],
+			'Different addresses' => TFWP_Stats::address_count( time() - 7 * DAY_IN_SECONDS ),
+		);
+
+		$top = array();
+		foreach ( TFWP_Stats::top_ips( 15, time() - 7 * DAY_IN_SECONDS ) as $row ) {
+			$top[] = array(
+				'network'   => self::mask_ip( $row['ip_text'] ),
+				'source'    => (string) $row['source'],
+				'hits'      => (int) $row['hits'],
+				'last_seen' => self::utc( $row['last_seen'] ),
+			);
+		}
+		$sections['Most blocked networks, 7 days'] = array( 'table' => $top );
+
+		$sections['Decision log per day, last 14 days'] = array( 'table' => self::log_per_day() );
+
+		$cron  = TFWP_Cron::state();
+		$tasks = array(
+			'WP-Cron disabled in wp-config'     => defined( 'DISABLE_WP_CRON' ) && DISABLE_WP_CRON,
+			'Plugin ran its own schedule (24h)' => TFWP_Cron::recently_rescued(),
+			'Own schedule last run'             => self::utc( $cron['last_run'] ),
+			'Own schedule runs'                 => (int) $cron['runs'],
+		);
+		foreach ( TFWP_Cron::HOOKS as $hook ) {
+			$next = (int) wp_next_scheduled( $hook );
+			if ( $next < 1 ) {
+				$tasks[ 'Next ' . $hook ] = 'not scheduled';
+			} else {
+				$late                     = time() - $next;
+				$tasks[ 'Next ' . $hook ] = self::utc( $next ) . ( $late > 0 ? ' (overdue by ' . $late . ' s)' : '' );
+			}
+		}
+		$sections['Scheduled tasks'] = $tasks;
+
+		$sizes = array();
+		foreach ( array_keys( TFWP_Install::TABLES ) as $short ) {
+			$sizes[ $short ] = TFWP_Store::table_count( $short );
+		}
+		$sections['Table rows'] = $sizes;
+
+		$update              = TFWP_Updater::status();
+		$sections['Updates'] = array(
+			'Installed'       => (string) $update['installed'],
+			'Latest release'  => ( '' === (string) $update['latest'] ) ? 'unknown' : (string) $update['latest'],
+			'Update waiting'  => (bool) $update['newer'],
+			'Updates off'     => (bool) $update['disabled'],
+			'Last check note' => (string) $update['error'],
+		);
+
+		$sections['Other'] = array(
+			'Vulnerable items found' => class_exists( 'TFWP_Vulnerabilities' ) ? count( TFWP_Vulnerabilities::findings() ) : 0,
+			'Users with two-factor'  => class_exists( 'TFWP_Login' ) ? TFWP_Login::enrolled_count() : 0,
+			'Edge export targets'    => empty( TFWP_Export::targets() ) ? 'none' : implode( ', ', TFWP_Export::targets() ),
+			'Country rule mode'      => (string) TFWP_Settings::get( 'country_mode', 'block' ),
+			'Country rule scope'     => (string) TFWP_Settings::get( 'country_scope', 'login' ),
+			'Countries on the rule'  => count( (array) TFWP_Settings::get( 'blocked_countries', array() ) ) + count( (array) TFWP_Settings::get( 'allowed_countries', array() ) ),
+			'Country lookup source'  => (string) TFWP_Settings::get( 'country_source', 'threatfeed' ),
+			'Allowlist entries'      => count( (array) TFWP_Settings::allowlist() ),
+		);
+
+		return $sections;
+	}
+
+	/**
+	 * @return array[]
+	 */
+	private static function queue_by_category() {
+		global $wpdb;
+
+		$table = TFWP_Install::table( 'report_queue' );
+		if ( '' === $table ) {
+			return array();
+		}
+
+		$suppress = $wpdb->suppress_errors( true );
+		// phpcs:ignore WordPress.DB.DirectDatabaseQuery, WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- custom table, name from $wpdb->prefix.
+		$rows = $wpdb->get_results( "SELECT category, COUNT(*) AS total, SUM(sent_at = 0) AS waiting, SUM(sent_at > 0) AS sent, MAX(attempts) AS most_attempts, MIN(created_at) AS oldest, MAX(created_at) AS newest, MAX(sent_at) AS last_sent FROM {$table} GROUP BY category ORDER BY category", ARRAY_A );
+		$wpdb->suppress_errors( $suppress );
+
+		$out = array();
+		foreach ( (array) $rows as $row ) {
+			$out[] = array(
+				'category'      => (string) $row['category'],
+				'rows'          => (int) $row['total'],
+				'waiting'       => (int) $row['waiting'],
+				'sent'          => (int) $row['sent'],
+				'most_attempts' => (int) $row['most_attempts'],
+				'oldest_queued' => self::utc( $row['oldest'] ),
+				'newest_queued' => self::utc( $row['newest'] ),
+				'last_sent'     => self::utc( $row['last_sent'] ),
+			);
+		}
+
+		return $out;
+	}
+
+	/**
+	 * Rows per UTC day and per group, newest day first.
+	 *
+	 * @param string $short  Table short name.
+	 * @param string $column Column to group by beside the day.
+	 * @param string $label  Name of the count column in the output.
+	 * @return array[]
+	 */
+	private static function per_day( $short, $column, $label ) {
+		global $wpdb;
+
+		$table = TFWP_Install::table( $short );
+		if ( '' === $table || ! in_array( $column, array( 'jail', 'action' ), true ) ) {
+			return array();
+		}
+
+		$cutoff   = time() - self::DAYS * DAY_IN_SECONDS;
+		$suppress = $wpdb->suppress_errors( true );
+		// phpcs:disable WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- table from $wpdb->prefix, column from the list above.
+		// phpcs:ignore WordPress.DB.DirectDatabaseQuery -- custom table.
+		$rows = $wpdb->get_results(
+			$wpdb->prepare(
+				"SELECT FLOOR(created_at / 86400) AS day, {$column} AS grp, COUNT(*) AS n
+				 FROM {$table} WHERE created_at >= %d GROUP BY day, grp ORDER BY day DESC, grp ASC",
+				$cutoff
+			),
+			ARRAY_A
+		);
+		// phpcs:enable WordPress.DB.PreparedSQL.InterpolatedNotPrepared
+		$wpdb->suppress_errors( $suppress );
+
+		$out = array();
+		foreach ( (array) $rows as $row ) {
+			$out[] = array(
+				'day'   => gmdate( 'Y-m-d', (int) $row['day'] * 86400 ),
+				$column => (string) $row['grp'],
+				$label  => (int) $row['n'],
+			);
+		}
+
+		return $out;
+	}
+
+	/**
+	 * @return array[]
+	 */
+	private static function log_per_day() {
+		global $wpdb;
+
+		$table = TFWP_Install::table( 'log' );
+		if ( '' === $table ) {
+			return array();
+		}
+
+		$cutoff   = time() - 14 * DAY_IN_SECONDS;
+		$suppress = $wpdb->suppress_errors( true );
+		// phpcs:disable WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- table name from $wpdb->prefix.
+		// phpcs:ignore WordPress.DB.DirectDatabaseQuery -- custom table.
+		$rows = $wpdb->get_results(
+			$wpdb->prepare(
+				"SELECT FLOOR(created_at / 86400) AS day, action, mode, COUNT(*) AS n
+				 FROM {$table} WHERE created_at >= %d GROUP BY day, action, mode ORDER BY day DESC, action ASC, mode ASC",
+				$cutoff
+			),
+			ARRAY_A
+		);
+		// phpcs:enable WordPress.DB.PreparedSQL.InterpolatedNotPrepared
+		$wpdb->suppress_errors( $suppress );
+
+		$out = array();
+		foreach ( (array) $rows as $row ) {
+			$out[] = array(
+				'day'    => gmdate( 'Y-m-d', (int) $row['day'] * 86400 ),
+				'action' => (string) $row['action'],
+				'mode'   => (string) $row['mode'],
+				'count'  => (int) $row['n'],
+			);
+		}
+
+		return $out;
+	}
+}

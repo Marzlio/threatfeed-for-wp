@@ -3,7 +3,7 @@ Tags: security, firewall, blocklist, two-factor, login security
 Requires at least: 5.8
 Tested up to: 7.1
 Requires PHP: 7.4
-Stable tag: 0.2.6
+Stable tag: 0.2.7
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -94,6 +94,10 @@ Only if you configure the Cloudflare edge export. The blocklist addresses are se
 
 == Changelog ==
 
+= 0.2.7 =
+* Added: Download diagnostics on the Diagnostics tab. One text file of counts, settings and timings for support, with no key, username, request path or site address in it.
+* Added: the heartbeat carries jail strikes, bans and queued reports for the last seven days.
+
 = 0.2.6 =
 * Added: screenshots in the guides and a Screenshots tab in "View details".
 
@@ -129,6 +133,9 @@ Only if you configure the Cloudflare edge export. The blocklist addresses are se
 The full notes for every version are in CHANGELOG.md and under Threatfeed → Status → Documentation → Changelog.
 
 == Upgrade Notice ==
+
+= 0.2.7 =
+Adds a diagnostics file you can download for support. Nothing to do after updating.
 
 = 0.2.6 =
 

@@ -5,6 +5,17 @@ those notes are what a site shows under "View details" before it updates. Keep
 the entries short and written for a site owner: what changes for them, and what
 stays off until they switch it on.
 
+## 0.2.7
+
+### Added
+
+- **A diagnostics file you can download.** Threatfeed → Status → Diagnostics → *Download diagnostics* saves one text file to send to whoever supports the site: versions, sync and report state, jail strikes and bans per day, blocks per day, scheduled tasks and table sizes. It holds counts, settings and timings only. There is no API key, username, request path or site address in it, and attacker addresses are cut down to their network. Nothing is sent anywhere.
+- **The check-in says whether the jails are working.** The heartbeat now carries three more counts for the last seven days: jail strikes, bans and reports queued.
+
+### After updating
+
+Nothing to do.
+
 ## 0.2.6
 
 ### Added

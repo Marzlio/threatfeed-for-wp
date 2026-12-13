@@ -6,7 +6,8 @@ The parts that keep the plugin working in the background, and the commands for d
 
 Every fifteen minutes the plugin tells the Threatfeed server it is alive and how
 it is doing: version, mode, blocklist size, when it last synced, how many
-reports are queued, and whether anything is paused. Without it the server only
+reports are queued, how often the jails struck and banned in the last seven
+days, and whether anything is paused. Without it the server only
 hears from a site when there is a feed to pull or an attacker to report, so a
 site that has quietly stopped working looks like a site having a quiet day.
 
@@ -24,6 +25,29 @@ and left alone for a day. To switch it off:
 ```php
 add_filter( 'tfwp_heartbeat_enabled', '__return_false' );
 ```
+
+## Diagnostics file
+
+Threatfeed → Status → Diagnostics → *Download diagnostics* gives you one text
+file to send to whoever supports the site. It needs no shell access, which is
+the point: on most hosting the plugin's own tables cannot be looked at any
+other way.
+
+The file holds versions, sync and report state, jail strikes and bans per day,
+firewall blocks per day for thirty days, the scheduled tasks and when each is
+next due, and the size of each table. It holds counts, settings and timings
+only:
+
+- no API key, secret or `wp-config.php` value;
+- no username, email address or request path;
+- not the site's name or address, and any address in a stored error message is
+  replaced with `<url>` or `<host>`;
+- attacker addresses cut down to their network, for example `203.0.x.x`.
+
+Nothing is sent anywhere. The file goes to the browser of the administrator who
+asked for it. Jail strikes are only kept for the number of days set under
+Settings → Keep jail hits for, so the per-day strike table goes back that far
+and no further. From a shell, `wp tfwp diagnostics` prints the same text.
 
 ## Cron: WP-Cron is not enough
 
@@ -113,6 +137,7 @@ on another.
 wp tfwp sync [--force] [--accept-smaller]           Download the feed and rebuild the blocklist
 wp tfwp status [--format=]                          Everything: mode, kill switch, sync, jails, queue, export
 wp tfwp heartbeat [--show]                          Check in with the server now, or print what would be sent
+wp tfwp diagnostics                                 Print the diagnostics file (counts and settings, nothing private)
 wp tfwp lookup <ip> [--format=]                     Ask the API about an address; says cache or api
 wp tfwp check <ip> [--format=]                      Would this visitor be blocked, and why (no side effects)
 wp tfwp bans [--limit=] [--format=]                 Recent bans, newest first, lapsed ones included

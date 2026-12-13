@@ -20,7 +20,9 @@
   updates and edge export. *Sync now* starts the sync in the background and
   returns at once (reload to see the result); *Accept smaller feed* appears when
   a sync was refused for being less than half the stored size; *Export (dry
-  run)* gives counts and a preview, writing nothing.
+  run)* gives counts and a preview, writing nothing. *Download diagnostics*
+  saves a text file of counts, settings and timings to send to support; see
+  [Diagnostics file](operations.md#diagnostics-file).
 - **Documentation.** These guides, read from the plugin's own folder. They
   match the installed version and nothing is fetched from outside the site.
 - **About.** What the plugin does, who makes it, the versions of the plugin,

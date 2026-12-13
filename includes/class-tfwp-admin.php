@@ -164,6 +164,11 @@ class TFWP_Admin {
 				$screen = self::SETTINGS_SLUG;
 				break;
 
+			case 'download_diagnostics':
+				// Sends a text file and exits; nothing is stored or changed.
+				TFWP_Diagnostics::download();
+				return;
+
 			case 'clear_log':
 				TFWP_Failsafe::clear_log();
 				self::store_result( self::result( 'success', 'The decision log has been cleared.' ) );
@@ -2218,6 +2223,17 @@ class TFWP_Admin {
 		self::section_reports();
 		self::section_updates();
 		self::section_export();
+		self::section_download();
+	}
+
+	private static function section_download() {
+		self::card_open( 'Diagnostics file' );
+		echo '<p>One text file with what this page shows and more: versions, sync and report state, jail strikes and bans per day, blocks per day, scheduled tasks and table sizes. Send it to whoever supports this site when something looks wrong.</p>';
+		echo '<p>It holds counts, settings and timings only. There is no API key, username, request path or site address in it, and attacker addresses are cut down to their network.</p>';
+		echo '<div class="tfwp-actions" style="margin-top:14px">';
+		self::action_button( 'download_diagnostics', 'Download diagnostics' );
+		echo '</div>';
+		self::card_close( 'Nothing is sent anywhere. The file goes to your browser.' );
 	}
 
 	private static function section_updates() {

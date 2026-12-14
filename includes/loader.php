@@ -24,6 +24,7 @@ if ( ! function_exists( 'tfwp_load_core' ) ) {
 
 		$dir = __DIR__ . '/';
 
+		require_once $dir . 'class-tfwp-connection.php';
 		require_once $dir . 'class-tfwp-settings.php';
 		require_once $dir . 'class-tfwp-ip.php';
 		require_once $dir . 'class-tfwp-failsafe.php';

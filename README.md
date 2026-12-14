@@ -83,14 +83,24 @@ assumptions:
    In wp-admin go to **Plugins → Add New → Upload Plugin** and choose that zip.
    Do not use GitHub's **Code → Download ZIP**: that unpacks with the wrong
    folder name, and WordPress will not apply later updates to it.
-2. Copy the defines you need from [`wp-config.sample.php`](wp-config.sample.php)
-   into `wp-config.php`, above the `/* That's all, stop editing! */` line.
-   At minimum set the two required credentials:
+2. Connect it to your Threatfeed server, in one of two ways.
+
+   **In the settings screen.** After activating (step 3), go to **Threatfeed →
+   Settings**, enter the server address and the key for this site under
+   *Connection* and press *Save and test*. The key is stored encrypted with the
+   secret keys in `wp-config.php` and is not shown again.
+
+   **In `wp-config.php`** (the stronger choice where you can edit the file, and
+   it overrides the screen). Copy the defines you need from
+   [`wp-config.sample.php`](wp-config.sample.php), above the
+   `/* That's all, stop editing! */` line. At minimum:
 
    ```php
    define( 'TFWP_API_URL', 'https://threatfeed.example.com' );
    define( 'TFWP_API_KEY', 'your-client-api-key' );
    ```
+
+   See [Configuration](docs/configuration.md#connection-on-the-settings-screen).
 
 3. Activate the plugin. Activation creates the tables, schedules the cron events
    and puts **your current address on the allowlist**, so that the person doing

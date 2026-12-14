@@ -47,8 +47,9 @@ Run `wp tfwp status` and read `sync_last_status`:
 
 - `never run` — nothing has driven the cron. See
   [Cron](operations.md#cron-wp-cron-is-not-enough), then `wp tfwp sync --force`.
-- `error` — `sync_last_error` says why. A missing `TFWP_API_URL` or
-  `TFWP_API_KEY`, an HTTP 401 (bad key), or a timeout on a slow host.
+- `error` — `sync_last_error` says why. A missing server address or API key
+  (set them under Threatfeed → Settings → Connection, or as `TFWP_API_URL` and
+  `TFWP_API_KEY`), an HTTP 401 (bad key), or a timeout on a slow host.
 - `ok` with a low row count — the confidence floor may be too high for your
   feed. Lower it in the settings and force a sync.
 
@@ -74,14 +75,18 @@ an unreachable Threatfeed never blocks a visitor.
 
 What the common errors mean:
 
-- *"rejected the API key (HTTP 401)"*: `TFWP_API_KEY` is wrong.
+- *"rejected the API key (HTTP 401)"*: the key is wrong. Paste it again under
+  Settings → Connection, or correct `TFWP_API_KEY`.
+- *"can no longer be read"*: the address and key were saved on the settings
+  screen and the secret keys in `wp-config.php` have since changed. Enter them
+  again.
 - *"refused this key (HTTP 403)"*: the key is inactive, or the client is not
   allowed the `bad_ip_list` feed. Fix it in the Threatfeed admin portal.
 - *"rate limiting this site (HTTP 429)"*: the plugin waits as long as the server
   asked and tries again. Several sites sharing one key, or one site behind
   several outgoing addresses, can also hit the server's session limit; give each
   site its own key.
-- *"answered with a redirect"*: `TFWP_API_URL` is not the final address.
+- *"answered with a redirect"*: the server address is not the final address.
 - *"must start with https://"*: plain http is refused; see
   `TFWP_ALLOW_HTTP_API`.
 

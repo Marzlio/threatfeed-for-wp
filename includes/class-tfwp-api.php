@@ -419,14 +419,14 @@ class TFWP_API {
 		$retry_after = self::retry_after( $response );
 
 		if ( 401 === $code ) {
-			$message = 'Threatfeed rejected the API key (HTTP 401). Check TFWP_API_KEY in wp-config.php.';
+			$message = 'Threatfeed rejected the API key (HTTP 401). Check ' . TFWP_Settings::api_key_place() . '.';
 		} elseif ( 403 === $code ) {
 			$message = 'Threatfeed refused this key (HTTP 403). The key is inactive, or the client is not allowed this feed. Check the client in the Threatfeed admin portal.';
 		} elseif ( 429 === $code ) {
 			$wait    = $retry_after > 0 ? $retry_after : self::DEFAULT_RETRY_AFTER;
 			$message = sprintf( 'Threatfeed is rate limiting this site (HTTP 429). Trying again in about %s.', self::human_wait( $wait ) );
 		} elseif ( $code >= 300 && $code < 400 ) {
-			$message = sprintf( 'Threatfeed answered with a redirect (HTTP %d), which is not followed because the request carries the API key. Set TFWP_API_URL to the final address.', $code );
+			$message = sprintf( 'Threatfeed answered with a redirect (HTTP %d), which is not followed because the request carries the API key. Set %s to the final address.', $code, TFWP_Settings::api_url_place() );
 		} elseif ( $code >= 500 ) {
 			$message = sprintf( 'Threatfeed is having trouble (HTTP %d). Nothing here needs changing; it will be retried.', $code );
 		} else {
@@ -504,11 +504,11 @@ class TFWP_API {
 			$problem = TFWP_Settings::api_url_problem();
 			return new WP_Error(
 				'tfwp_not_configured',
-				'' !== $problem ? $problem : 'TFWP_API_URL is not set in wp-config.php.'
+				'' !== $problem ? $problem : 'The Threatfeed server address is not set.'
 			);
 		}
 		if ( '' === TFWP_Settings::api_key() ) {
-			return new WP_Error( 'tfwp_not_configured', 'TFWP_API_KEY is not set in wp-config.php.' );
+			return new WP_Error( 'tfwp_not_configured', TFWP_Settings::configuration_problem() );
 		}
 		$url = $base . $path;
 		return empty( $query ) ? $url : add_query_arg( $query, $url );

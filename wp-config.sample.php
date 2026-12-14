@@ -11,7 +11,8 @@
  * Do not require this file — it is a sample only.
  */
 
-// --- Required ---
+// --- Required, here or under Threatfeed -> Settings -> Connection ---
+// Defined here they override the settings screen and never touch the database.
 define( 'TFWP_API_URL', 'https://threatfeed.example.com' ); // no trailing slash
 define( 'TFWP_API_KEY', 'your-client-api-key' );             // never a staff token
 

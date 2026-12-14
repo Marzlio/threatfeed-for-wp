@@ -97,6 +97,23 @@ class TFWP_Admin {
 				$screen = self::SETTINGS_SLUG;
 				break;
 
+			case 'save_connection':
+				self::store_result( self::handle_save_connection() );
+				$screen = self::SETTINGS_SLUG;
+				break;
+
+			case 'test_connection':
+				self::store_result( self::test_connection() );
+				$screen = self::SETTINGS_SLUG;
+				break;
+
+			case 'clear_connection':
+				TFWP_Connection::clear();
+				TFWP_Settings::flush();
+				self::store_result( self::result( 'success', 'The saved server address and API key have been removed from this site.' ) );
+				$screen = self::SETTINGS_SLUG;
+				break;
+
 			case 'sync_now':
 				self::store_result( self::handle_sync_now() );
 				$screen = self::MENU_SLUG;
@@ -181,6 +198,111 @@ class TFWP_Admin {
 
 		wp_safe_redirect( self::page_url( $screen ) );
 		exit;
+	}
+
+	/**
+	 * Save the server address and API key entered on the settings screen.
+	 *
+	 * A value defined in wp-config.php is never overwritten or shadowed: its
+	 * field is ignored here. The key field is write-only, so an empty one means
+	 * "keep the key already saved".
+	 *
+	 * @return array Result payload for the screen that follows.
+	 */
+	private static function handle_save_connection() {
+		// Verified by check_admin_referer() in init().
+		$post = wp_unslash( $_POST ); // phpcs:ignore WordPress.Security.NonceVerification.Missing, WordPress.Security.ValidatedSanitizedInput.InputNotSanitized
+
+		$url_locked = 'wp-config' === TFWP_Settings::api_url_source();
+		$key_locked = 'wp-config' === TFWP_Settings::api_key_source();
+		if ( $url_locked && $key_locked ) {
+			return self::result( 'info', 'The server address and API key are both set in wp-config.php, so there is nothing to save here.' );
+		}
+		if ( ! TFWP_Connection::available() ) {
+			return self::result( 'error', 'This server\'s PHP cannot seal a saved key (OpenSSL with AES-256-GCM is missing). Define TFWP_API_URL and TFWP_API_KEY in wp-config.php instead.' );
+		}
+
+		$saved = TFWP_Connection::get();
+
+		$url = '';
+		if ( ! $url_locked ) {
+			$url = isset( $post['tfwp_api_url'] ) && is_string( $post['tfwp_api_url'] ) ? rtrim( trim( sanitize_text_field( $post['tfwp_api_url'] ) ), '/' ) : '';
+			if ( '' === $url ) {
+				return self::result( 'error', 'Enter the server address, for example https://threatfeed.example.com.' );
+			}
+			$problem = TFWP_Settings::check_api_url( $url );
+			if ( '' !== $problem ) {
+				return self::result( 'error', $problem . ' Nothing was saved.' );
+			}
+		}
+
+		$key = '';
+		if ( ! $key_locked ) {
+			$key = isset( $post['tfwp_api_key'] ) && is_string( $post['tfwp_api_key'] ) ? trim( $post['tfwp_api_key'] ) : '';
+			if ( '' === $key ) {
+				$key = (string) $saved['key'];
+			}
+			if ( '' === $key ) {
+				return self::result( 'error', 'Enter the API key for this site. Nothing was saved.' );
+			}
+			if ( strlen( $key ) < 16 || strlen( $key ) > 512 || preg_match( '/[^\x21-\x7E]/', $key ) ) {
+				return self::result( 'error', 'That does not look like an API key: it should be one unbroken run of letters, digits and symbols. Nothing was saved.' );
+			}
+		}
+
+		if ( ! TFWP_Connection::save( $url, $key ) ) {
+			return self::result( 'error', 'The server address and API key could not be saved. Define TFWP_API_URL and TFWP_API_KEY in wp-config.php instead.' );
+		}
+		TFWP_Settings::flush();
+
+		$tested  = self::test_connection();
+		$notices = array( self::notice( 'success', 'The connection details were saved.' ) );
+		foreach ( (array) ( isset( $tested['notices'] ) ? $tested['notices'] : array() ) as $notice ) {
+			$notices[] = $notice;
+		}
+
+		return array( 'notices' => $notices );
+	}
+
+	/**
+	 * Ask the server whether it accepts this site's address and key.
+	 *
+	 * Uses the check-in call: it is the lightest request that needs the key,
+	 * it sits outside the circuit breaker, and a server that answers it has
+	 * also just learned that this site exists.
+	 *
+	 * @return array Result payload.
+	 */
+	private static function test_connection() {
+		if ( ! TFWP_Settings::configured() ) {
+			return self::result( 'error', TFWP_Settings::configuration_problem() );
+		}
+
+		$response = TFWP_API::heartbeat( class_exists( 'TFWP_Heartbeat' ) ? TFWP_Heartbeat::payload() : array() );
+		if ( ! is_wp_error( $response ) ) {
+			return self::result( 'success', 'Connected: the server accepted the API key. The blocklist arrives with the next scheduled sync, or use Sync now on the Status page.' );
+		}
+
+		$data   = $response->get_error_data();
+		$status = is_array( $data ) && isset( $data['status'] ) ? (int) $data['status'] : 0;
+
+		if ( 401 === $status ) {
+			return self::result( 'error', 'The server rejected the API key (HTTP 401). Check ' . TFWP_Settings::api_key_place() . '.' );
+		}
+		if ( 403 === $status ) {
+			return self::result( 'error', 'The server did not accept this key (HTTP 403). It is mistyped, inactive, or belongs to a client that may not check in. Check ' . TFWP_Settings::api_key_place() . ', then the client in the Threatfeed admin portal.' );
+		}
+		if ( 404 === $status || 405 === $status ) {
+			return self::result( 'warning', 'The server answered, but it has no check-in endpoint, so the key could not be confirmed this way. Use Sync now on the Status page to confirm it.' );
+		}
+		if ( $status >= 300 && $status < 400 ) {
+			return self::result( 'error', sprintf( 'The server answered with a redirect (HTTP %d), which is not followed because the request carries the API key. Set %s to the final address.', $status, TFWP_Settings::api_url_place() ) );
+		}
+		if ( $status > 0 ) {
+			return self::result( 'error', sprintf( 'The server answered with HTTP %d. The address reaches something, but it did not accept the check-in.', $status ) );
+		}
+
+		return self::result( 'error', 'Could not reach the server: ' . $response->get_error_message() );
 	}
 
 	/**
@@ -2556,9 +2678,11 @@ class TFWP_Admin {
 		self::render_result();
 		self::attention_line();
 
+		self::section_connection();
+
 		echo '<section class="tfwp-card"><div class="tfwp-card-body">';
-		echo '<p class="description">Credentials, the trusted-proxy list and the kill switch live in <code>wp-config.php</code> rather than here, '
-			. 'so a database compromise cannot repoint this plugin at somebody else\'s API or turn enforcement on. See the <a href="' . esc_url( self::docs_url( 'configuration' ) ) . '">configuration reference</a> for the full list. '
+		echo '<p class="description">The trusted-proxy list and the kill switch live in <code>wp-config.php</code> rather than here, '
+			. 'so a database compromise cannot turn enforcement on or change whose address a visitor is taken to have. The server address and API key can be set above or in <code>wp-config.php</code>, and <code>wp-config.php</code> wins. See the <a href="' . esc_url( self::docs_url( 'configuration' ) ) . '">configuration reference</a> for the full list. '
 			. 'The <span class="tfwp-help-sample" aria-hidden="true">i</span> beside each setting says what it does, the value we recommend and the value it starts with.</p>';
 
 		echo '<form method="post" action="' . esc_url( self::page_url( self::SETTINGS_SLUG ) ) . '">';
@@ -3013,6 +3137,97 @@ class TFWP_Admin {
 				. esc_html( implode( "\n", $result['lines'] ) )
 				. '</pre>';
 		}
+	}
+
+	/**
+	 * The server address and API key: where each comes from, and a form for
+	 * the ones not fixed in wp-config.php.
+	 *
+	 * The key is never sent back to the browser. A saved one is shown as its
+	 * last four characters.
+	 */
+	private static function section_connection() {
+		$url_source = TFWP_Settings::api_url_source();
+		$key_source = TFWP_Settings::api_key_source();
+		$url_locked = 'wp-config' === $url_source;
+		$key_locked = 'wp-config' === $key_source;
+		$saved      = TFWP_Connection::get();
+		$configured = TFWP_Settings::configured();
+
+		self::card_open( 'Connection', $configured ? 'Server address and API key are set' : 'Not connected yet' );
+
+		if ( 'unreadable' === $saved['state'] && ! ( $url_locked && $key_locked ) ) {
+			echo '<div class="notice notice-error inline"><p>' . esc_html( 'The server address and API key saved here can no longer be read, most likely because the secret keys in wp-config.php were changed. Enter them again.' ) . '</p></div>';
+		}
+
+		if ( $url_locked && $key_locked ) {
+			echo '<p>' . esc_html( 'The server address and API key are both set in wp-config.php. That is the recommended place, and there is nothing to enter here.' ) . '</p>';
+			self::action_button( 'test_connection', 'Test connection' );
+			self::card_close();
+			return;
+		}
+
+		if ( ! TFWP_Connection::available() ) {
+			echo '<div class="notice notice-warning inline"><p>' . esc_html( 'This server\'s PHP cannot seal a saved key (OpenSSL with AES-256-GCM is missing), so the connection cannot be entered here. Define TFWP_API_URL and TFWP_API_KEY in wp-config.php instead.' ) . '</p></div>';
+			self::card_close();
+			return;
+		}
+
+		echo '<p class="description">' . esc_html( 'Enter the address of your Threatfeed server and the API key issued for this site. Use a separate key for each site, so one can be withdrawn without touching the others.' ) . '</p>';
+
+		echo '<form method="post" action="' . esc_url( self::page_url( self::SETTINGS_SLUG ) ) . '" autocomplete="off">';
+		wp_nonce_field( self::NONCE . '_save_connection' );
+		echo '<input type="hidden" name="tfwp_action" value="save_connection" />';
+		echo '<table class="form-table" role="presentation"><tbody>';
+
+		echo '<tr><th scope="row"><label for="tfwp_api_url">' . esc_html( 'Server address' ) . '</label></th><td>';
+		if ( $url_locked ) {
+			echo '<input type="text" id="tfwp_api_url" class="regular-text" value="' . esc_attr( 'Set in wp-config.php' ) . '" disabled />';
+			echo '<p class="description">' . esc_html( 'TFWP_API_URL is defined in wp-config.php and overrides anything entered here.' ) . '</p>';
+		} else {
+			echo '<input type="url" id="tfwp_api_url" name="tfwp_api_url" class="regular-text code" value="' . esc_attr( (string) $saved['url'] ) . '" placeholder="https://threatfeed.example.com" required />';
+			echo '<p class="description">' . esc_html( 'The base address only, starting with https://, with nothing after the host name.' ) . '</p>';
+		}
+		echo '</td></tr>';
+
+		echo '<tr><th scope="row"><label for="tfwp_api_key">' . esc_html( 'API key' ) . '</label></th><td>';
+		if ( $key_locked ) {
+			echo '<input type="text" id="tfwp_api_key" class="regular-text" value="' . esc_attr( 'Set in wp-config.php' ) . '" disabled />';
+			echo '<p class="description">' . esc_html( 'TFWP_API_KEY is defined in wp-config.php and overrides anything entered here.' ) . '</p>';
+		} else {
+			$hint  = TFWP_Connection::hint( $saved['key'] );
+			$holds = '' !== (string) $saved['key'];
+			echo '<input type="password" id="tfwp_api_key" name="tfwp_api_key" class="regular-text code" value="" autocomplete="new-password" spellcheck="false"'
+				. ' placeholder="' . esc_attr( $holds ? 'Saved. Leave empty to keep it.' : 'Paste the key for this site' ) . '"' . ( $holds ? '' : ' required' ) . ' />';
+			if ( $holds ) {
+				echo '<p class="description">' . esc_html( '' !== $hint ? 'A key ending in ' . $hint . ' is saved. It is never shown again; paste a new one to replace it.' : 'A key is saved. It is never shown again; paste a new one to replace it.' ) . '</p>';
+			} else {
+				echo '<p class="description">' . esc_html( 'The client key from the Threatfeed admin portal, never a staff token. It is stored sealed and is not shown again after saving.' ) . '</p>';
+			}
+		}
+		echo '</td></tr>';
+
+		echo '</tbody></table>';
+		submit_button( 'Save and test', 'primary', 'submit', false );
+		echo '</form>';
+
+		echo '<div class="tfwp-connection-actions">';
+		if ( $configured ) {
+			self::action_button( 'test_connection', 'Test connection' );
+		}
+		if ( 'none' !== $saved['state'] ) {
+			echo ' ';
+			self::action_button( 'clear_connection', 'Remove saved connection' );
+		}
+		echo '</div>';
+
+		if ( 'database' === TFWP_Connection::protected_by() ) {
+			echo '<p class="description">' . esc_html( 'This site\'s wp-config.php defines no secret keys, so the saved key is only hidden from a casual read of the database, not protected against someone who can write to it. Defining the WordPress secret keys, or TFWP_API_URL and TFWP_API_KEY, in wp-config.php closes that.' ) . '</p>';
+		} else {
+			echo '<p class="description">' . esc_html( 'What is saved here is sealed with the secret keys in wp-config.php, so it cannot be read from, or replaced through, the database alone. If those keys are ever changed, enter the address and key again. Defining TFWP_API_URL and TFWP_API_KEY in wp-config.php remains the stronger choice where you can edit that file.' ) . '</p>';
+		}
+
+		self::card_close();
 	}
 
 	/**

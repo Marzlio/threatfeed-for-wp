@@ -5,6 +5,18 @@ those notes are what a site shows under "View details" before it updates. Keep
 the entries short and written for a site owner: what changes for them, and what
 stays off until they switch it on.
 
+## 0.2.9
+
+### Added
+
+- **Connect from the settings screen.** Threatfeed → Settings now starts with a *Connection* box: enter the server address and the API key for the site, press *Save and test*, and it says whether the server accepted the key. Editing `wp-config.php` is no longer needed to get a site running.
+- **The saved key is sealed.** It is encrypted with the secret keys in the site's `wp-config.php`, is never shown again after saving (only its last four characters), and a value written straight into the database will not be accepted in its place.
+- **The diagnostics file says where the address and key come from**: `wp-config.php` or the settings screen. Never the values.
+
+### After updating
+
+Nothing to do. A site that defines `TFWP_API_URL` and `TFWP_API_KEY` in `wp-config.php` keeps using them, and they override anything entered on the screen. That remains the stronger choice where the file can be edited.
+
 ## 0.2.8
 
 ### Added

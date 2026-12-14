@@ -259,8 +259,11 @@ class TFWP_Diagnostics {
 			'Mode'                => TFWP_Settings::mode(),
 			'Confidence floor'    => TFWP_Settings::min_confidence(),
 			'Kill switch on'      => TFWP_Failsafe::is_disabled(),
-			'API address set'     => defined( 'TFWP_API_URL' ) && '' !== (string) TFWP_API_URL,
-			'API key set'         => defined( 'TFWP_API_KEY' ) && '' !== (string) TFWP_API_KEY,
+			'API address set'     => '' !== TFWP_Settings::api_url_source(),
+			'API key set'         => '' !== TFWP_Settings::api_key_source(),
+			'API address from'    => self::place( TFWP_Settings::api_url_source() ),
+			'API key from'        => self::place( TFWP_Settings::api_key_source() ),
+			'Saved key sealed by' => 'none' === TFWP_Connection::get()['state'] ? '-' : ( 'unreadable' === TFWP_Connection::get()['state'] ? 'unreadable' : TFWP_Connection::protected_by() ),
 			'Must-use loader'     => defined( 'WPMU_PLUGIN_DIR' ) && file_exists( WPMU_PLUGIN_DIR . '/tfwp-loader.php' ),
 			'Trusted proxies set' => ! empty( TFWP_Settings::trusted_proxies() ),
 			'Memory limit'        => (string) ini_get( 'memory_limit' ),
@@ -503,6 +506,19 @@ class TFWP_Diagnostics {
 		ksort( $out );
 
 		return $out;
+	}
+
+	/**
+	 * Where a connection value comes from, in words.
+	 *
+	 * @param string $source
+	 * @return string
+	 */
+	private static function place( $source ) {
+		if ( 'wp-config' === $source ) {
+			return 'wp-config.php';
+		}
+		return 'settings' === $source ? 'settings screen' : '-';
 	}
 
 	/**

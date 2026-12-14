@@ -8,15 +8,20 @@ Two places hold configuration. `wp-config.php` holds anything that decides who t
 
 Configuration that decides *where the plugin talks* or *whether it enforces*
 lives in `wp-config.php` rather than in the options table. A database compromise
-is the common WordPress outcome, and if the API URL and key were options an
+is the common WordPress outcome, and if the API URL and key were plain options an
 attacker could repoint the plugin at their own server and have it block whoever
 they liked.
 
+The server address and the API key are the two exceptions: they may be entered
+on the settings screen instead, for sites whose owners cannot edit
+`wp-config.php`. See [Connection on the settings screen](#connection-on-the-settings-screen)
+for how they are protected there. A constant always overrides the screen.
+
 | Constant | Required | Value | What it does |
 | --- | --- | --- | --- |
-| `TFWP_API_URL` | yes | string | Base URL of the Threatfeed API, no trailing slash. Must start with `https://`. Nothing works without it. |
+| `TFWP_API_URL` | yes, here or on the settings screen | string | Base URL of the Threatfeed API, no trailing slash. Must start with `https://`. Nothing works without it. |
 | `TFWP_ALLOW_HTTP_API` | no | truthy | Allows a plain `http://` API URL. Only for a private link, such as a Threatfeed container on the same Docker network: over http the API key and the blocklist travel unencrypted. |
-| `TFWP_API_KEY` | yes | string | Client API key. Never stored in the database. |
+| `TFWP_API_KEY` | yes, here or on the settings screen | string | Client API key, one per site. Defined here it is never stored in the database. |
 | `TFWP_MODE` | no | `'monitor'` or `'enforce'` | Pins the mode and overrides the admin setting. Anything else is read as `monitor`. Lets you drop a site back to monitoring by editing one file, with no database access. |
 | `TFWP_DISABLE` | no | truthy | Kill switch. Halts enforcement, jail recording, reporting and syncing. |
 | `TFWP_DISABLE_UPDATES` | no | truthy | Stops the plugin checking GitHub Releases for updates. |
@@ -194,3 +199,36 @@ The defaults for each jail and what each one counts are in [Jails](jails.md).
 The nginx include path is shown but not editable: where the plugin writes files
 is decided by `TFWP_EXPORT_NGINX_PATH` in `wp-config.php`. See
 [Edge export](edge-export.md).
+
+## Connection on the settings screen
+
+**Threatfeed → Settings → Connection** takes the server address and the API
+key for sites that do not define them in `wp-config.php`. *Save and test* stores
+them and asks the server whether it accepts the key.
+
+- **`wp-config.php` wins.** If `TFWP_API_URL` or `TFWP_API_KEY` is defined, that
+  field is locked on the screen and the constant is used.
+- **The key is write-only.** After saving, the screen shows only its last four
+  characters. To change it, paste a new one; an empty field keeps the saved key.
+- **What is saved is sealed.** The address and key are encrypted together
+  (AES-256-GCM) under a key made from the secret keys in `wp-config.php`
+  (`AUTH_KEY` and the others). Someone who can read or write the database but
+  not that file can neither read the key nor substitute their own server: a
+  value they write does not open, and the plugin then reports that it is not
+  connected instead of using it.
+- **Changing the secret keys disconnects the site.** Rotating the WordPress
+  secret keys makes the saved value unreadable. The screen says so; enter the
+  address and key again.
+- **A site with no secret keys in `wp-config.php`** keeps the sealing key in the
+  database. The saved key is then only hidden from a casual read, and the
+  screen says so. Define the secret keys, or the two constants, to close that.
+- **The same address rules apply**: `https://` only unless `TFWP_ALLOW_HTTP_API`
+  is set, no username, password or query string.
+- **PHP needs OpenSSL with AES-256-GCM.** Without it the form is not offered
+  and the constants are the only way.
+- ***Remove saved connection*** deletes what was saved. Uninstalling the plugin
+  does the same.
+
+The diagnostics file reports where the address and key come from
+(`wp-config.php` or the settings screen) and how the saved value is sealed. It
+never contains either value.

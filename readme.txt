@@ -3,7 +3,7 @@ Tags: security, firewall, blocklist, two-factor, login security
 Requires at least: 5.8
 Tested up to: 7.1
 Requires PHP: 7.4
-Stable tag: 0.2.8
+Stable tag: 0.2.9
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -33,12 +33,12 @@ Every guide is available inside wp-admin under Threatfeed → Status → Documen
 == Installation ==
 
 1. Upload the `threatfeed-wp` folder to `wp-content/plugins/`, or upload the zip under Plugins → Add New → Upload Plugin.
-2. Add your server address and client key to `wp-config.php`, above the "stop editing" line:
+2. Activate the plugin. Your current address is put on the allowlist.
+3. Go to Threatfeed → Settings and enter your server address and the client key for this site under Connection, then press Save and test. If you can edit `wp-config.php`, defining them there instead is the stronger choice, and overrides the screen:
 
 `define( 'TFWP_API_URL', 'https://threatfeed.example.com' );`
 `define( 'TFWP_API_KEY', 'your-client-api-key' );`
 
-3. Activate the plugin. Your current address is put on the allowlist.
 4. If the site is behind Cloudflare, a load balancer or another proxy, set the trusted proxies before anything else. See the "Visitor addresses and proxies" guide.
 5. Leave the mode on Monitor, read the activity log for a few days, then switch to Enforce under Threatfeed → Settings.
 
@@ -70,7 +70,7 @@ This plugin sends data to services outside the site. The full list, with what is
 
 = Your Threatfeed server =
 
-The server named in `TFWP_API_URL`, which you or your provider run. The plugin cannot work without it.
+The server whose address you enter under Connection or in `TFWP_API_URL`, which you or your provider run. The plugin cannot work without it.
 
 * Blocklist download, on the sync schedule: the site's client key.
 * Live lookup, for a login, XML-RPC call or REST write from an unknown address: that visitor's IP address.
@@ -93,6 +93,11 @@ Only if you switch on the login challenge. The visitor's browser loads the Turns
 Only if you configure the Cloudflare edge export. The blocklist addresses are sent to an IP list in your own Cloudflare account, using the API token you set in `wp-config.php`.
 
 == Changelog ==
+
+= 0.2.9 =
+* Added: connect from the settings screen. Enter the server address and API key under Threatfeed → Settings → Connection; wp-config.php is no longer required and still overrides the screen.
+* Added: the saved key is stored encrypted and never shown again.
+* Added: the diagnostics file says where the address and key come from.
 
 = 0.2.8 =
 * Added: a crawler rule. Turn away SEO and marketing crawlers, AI crawlers, or search engines other than Google, Bing and DuckDuckGo. Off until a group is ticked.
@@ -137,6 +142,9 @@ Only if you configure the Cloudflare edge export. The blocklist addresses are se
 The full notes for every version are in CHANGELOG.md and under Threatfeed → Status → Documentation → Changelog.
 
 == Upgrade Notice ==
+
+= 0.2.9 =
+The server address and API key can now be entered in the settings screen. Nothing to do after updating.
 
 = 0.2.8 =
 Adds an optional crawler rule and a fuller diagnostics file. Nothing to do after updating.

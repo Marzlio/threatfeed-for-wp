@@ -5,8 +5,13 @@
  * Anything that decides where the plugin talks or whether it enforces is read
  * from wp-config.php constants in preference to the options table. A database
  * compromise is the common WordPress outcome, and if the API URL and key lived
- * in options an attacker could repoint the plugin at their own server and have
- * it block whoever they liked.
+ * in options as plain values an attacker could repoint the plugin at their own
+ * server and have it block whoever they liked.
+ *
+ * The server address and key may also be entered in the admin screens, for
+ * sites whose owners cannot edit wp-config.php. Those are kept sealed by
+ * TFWP_Connection, which is what stops a database write from replacing them.
+ * A constant always wins over a stored value.
  */
 
 if ( ! defined( 'ABSPATH' ) ) {
@@ -91,11 +96,46 @@ class TFWP_Settings {
 		if ( '' !== self::api_url_problem() ) {
 			return '';
 		}
-		return untrailingslashit( trim( (string) TFWP_API_URL ) );
+		return untrailingslashit( trim( self::api_url_raw() ) );
 	}
 
 	/**
-	 * Why TFWP_API_URL cannot be used, or '' when it is fine.
+	 * Where the server address comes from: "wp-config", "settings" or "" when
+	 * there is none.
+	 *
+	 * @return string
+	 */
+	public static function api_url_source() {
+		if ( defined( 'TFWP_API_URL' ) && TFWP_API_URL ) {
+			return 'wp-config';
+		}
+		return '' !== TFWP_Connection::get()['url'] ? 'settings' : '';
+	}
+
+	/**
+	 * Where the API key comes from: "wp-config", "settings" or "".
+	 *
+	 * @return string
+	 */
+	public static function api_key_source() {
+		if ( defined( 'TFWP_API_KEY' ) && TFWP_API_KEY ) {
+			return 'wp-config';
+		}
+		return '' !== TFWP_Connection::get()['key'] ? 'settings' : '';
+	}
+
+	/**
+	 * The address as given, before any checking.
+	 */
+	private static function api_url_raw() {
+		if ( defined( 'TFWP_API_URL' ) && TFWP_API_URL ) {
+			return (string) TFWP_API_URL;
+		}
+		return (string) TFWP_Connection::get()['url'];
+	}
+
+	/**
+	 * Why the server address cannot be used, or '' when it is fine.
 	 *
 	 * Every request carries the API key and brings back the list of addresses
 	 * this site will block. Over plain http anyone on the path can read the key
@@ -105,38 +145,76 @@ class TFWP_Settings {
 	 * @return string
 	 */
 	public static function api_url_problem() {
-		if ( ! defined( 'TFWP_API_URL' ) || ! TFWP_API_URL ) {
-			return 'TFWP_API_URL is not set in wp-config.php.';
+		$source = self::api_url_source();
+		if ( '' === $source ) {
+			if ( 'unreadable' === TFWP_Connection::get()['state'] ) {
+				return 'The saved server address and API key can no longer be read, most likely because the secret keys in wp-config.php were changed. Enter them again under Threatfeed, Settings.';
+			}
+			return 'The Threatfeed server address is not set. Enter it under Threatfeed, Settings, or define TFWP_API_URL in wp-config.php.';
 		}
 
-		$url    = trim( (string) TFWP_API_URL );
+		return self::check_api_url( self::api_url_raw(), 'wp-config' === $source ? 'TFWP_API_URL' : 'The server address' );
+	}
+
+	/**
+	 * Check one address. Used for the configured one and for one about to be saved.
+	 *
+	 * @param string $url
+	 * @param string $name What to call it in the message.
+	 * @return string '' when it is fine.
+	 */
+	public static function check_api_url( $url, $name = 'The server address' ) {
+		$url    = trim( (string) $url );
 		$parts  = wp_parse_url( $url );
 		$scheme = is_array( $parts ) && isset( $parts['scheme'] ) ? strtolower( $parts['scheme'] ) : '';
 
 		if ( ! is_array( $parts ) || empty( $parts['host'] ) || ! in_array( $scheme, array( 'http', 'https' ), true ) ) {
-			return 'TFWP_API_URL is not a valid http(s) address.';
+			return $name . ' is not a valid http(s) address.';
 		}
 		if ( isset( $parts['user'] ) || isset( $parts['pass'] ) ) {
-			return 'TFWP_API_URL must not contain a username or password.';
+			return $name . ' must not contain a username or password.';
 		}
 		if ( isset( $parts['query'] ) || isset( $parts['fragment'] ) ) {
-			return 'TFWP_API_URL must be the base address only, with no query string.';
+			return $name . ' must be the base address only, with no query string.';
 		}
 		if ( 'http' === $scheme && ! ( defined( 'TFWP_ALLOW_HTTP_API' ) && TFWP_ALLOW_HTTP_API ) ) {
-			return 'TFWP_API_URL must start with https://. The API key and the blocklist would otherwise travel unencrypted. For a private link, define TFWP_ALLOW_HTTP_API as true.';
+			return $name . ' must start with https://. The API key and the blocklist would otherwise travel unencrypted. For a private link, define TFWP_ALLOW_HTTP_API as true.';
 		}
 
 		return '';
 	}
 
 	/**
-	 * Client API key. Constant only, never stored in the database.
+	 * Client API key. The wp-config.php constant, or the one saved in the admin
+	 * screens, which is kept sealed and never as plain text.
 	 */
 	public static function api_key() {
 		if ( defined( 'TFWP_API_KEY' ) && TFWP_API_KEY ) {
 			return (string) TFWP_API_KEY;
 		}
-		return '';
+		return (string) TFWP_Connection::get()['key'];
+	}
+
+	/**
+	 * Where to tell someone to look when the server refuses the key.
+	 *
+	 * @return string
+	 */
+	public static function api_key_place() {
+		return 'wp-config' === self::api_key_source()
+			? 'TFWP_API_KEY in wp-config.php'
+			: 'the API key under Threatfeed, Settings';
+	}
+
+	/**
+	 * Where to tell someone to look when the address is wrong.
+	 *
+	 * @return string
+	 */
+	public static function api_url_place() {
+		return 'wp-config' === self::api_url_source()
+			? 'TFWP_API_URL'
+			: 'the server address under Threatfeed, Settings,';
 	}
 
 	public static function configured() {
@@ -154,7 +232,7 @@ class TFWP_Settings {
 			return $problem;
 		}
 		if ( '' === self::api_key() ) {
-			return 'TFWP_API_KEY is not set in wp-config.php.';
+			return 'The Threatfeed API key is not set. Enter it under Threatfeed, Settings, or define TFWP_API_KEY in wp-config.php.';
 		}
 		return '';
 	}

@@ -3,7 +3,7 @@ Tags: security, firewall, blocklist, two-factor, login security
 Requires at least: 5.8
 Tested up to: 7.1
 Requires PHP: 7.4
-Stable tag: 0.2.9
+Stable tag: 0.2.10
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -94,6 +94,9 @@ Only if you configure the Cloudflare edge export. The blocklist addresses are se
 
 == Changelog ==
 
+= 0.2.10 =
+Download diagnostics now includes up to 32 recent feed checks and 32 report batches. History starts after updating and stays on this site.
+
 = 0.2.9 =
 * Added: connect from the settings screen. Enter the server address and API key under Threatfeed → Settings → Connection; wp-config.php is no longer required and still overrides the screen.
 * Added: the saved key is stored encrypted and never shown again.
@@ -142,6 +145,9 @@ Only if you configure the Cloudflare edge export. The blocklist addresses are se
 The full notes for every version are in CHANGELOG.md and under Threatfeed → Status → Documentation → Changelog.
 
 == Upgrade Notice ==
+
+= 0.2.10 =
+Download diagnostics now includes up to 32 recent feed checks and 32 report batches. History starts after updating and stays on this site.
 
 = 0.2.9 =
 The server address and API key can now be entered in the settings screen. Nothing to do after updating.

@@ -95,7 +95,7 @@ class TFWP_Sync {
 
 		$problem = TFWP_Settings::configuration_problem();
 		if ( '' !== $problem ) {
-			return self::result( 'error', $problem, 0, $started );
+			return self::result( 'error', $problem, 0, $started, true, 'configuration' );
 		}
 
 		// The lock applies to a forced run too. Two runs share one staging table:
@@ -137,7 +137,7 @@ class TFWP_Sync {
 
 		$dir = self::working_dir();
 		if ( is_wp_error( $dir ) ) {
-			return self::result( 'error', $dir->get_error_message(), 0, $started );
+			return self::result( 'error', $dir->get_error_message(), 0, $started, true, 'storage' );
 		}
 
 		// The lock is held, so nothing else can be downloading and every file
@@ -160,7 +160,7 @@ class TFWP_Sync {
 
 		if ( is_wp_error( $response ) ) {
 			self::delete_file( $file );
-			return self::result( 'error', $response->get_error_message(), 0, $started );
+			return self::result( 'error', $response->get_error_message(), 0, $started, true, 'download', $response );
 		}
 
 		if ( 304 === (int) $response['status'] ) {
@@ -196,7 +196,7 @@ class TFWP_Sync {
 
 		if ( is_wp_error( $imported ) ) {
 			TFWP_Store::discard_import();
-			return self::result( 'error', $imported->get_error_message(), 0, $started );
+			return self::result( 'error', $imported->get_error_message(), 0, $started, true, 'import', $imported );
 		}
 
 		self::update_state(
@@ -480,7 +480,21 @@ class TFWP_Sync {
 	 * @param array $patch
 	 */
 	public static function update_state( array $patch ) {
-		update_option( self::STATE_OPTION, array_merge( self::state(), $patch ), false );
+		$state = self::state();
+		if ( isset( $patch['last_status'] ) ) {
+			$history   = isset( $state['sync_history'] ) && is_array( $state['sync_history'] ) ? $state['sync_history'] : array();
+			$history[] = array(
+				'utc'           => gmdate( 'Y-m-d H:i:s' ),
+				'outcome'       => $patch['last_status'],
+				'failure'       => $patch['failure_stage'] ?? '-',
+				'active_rows'   => (int) ( $patch['rows'] ?? $state['rows'] ),
+				'skipped_lines' => $patch['last_skipped'] ?? '-',
+				'seconds'       => $patch['duration'] ?? '-',
+			);
+			unset( $patch['failure_stage'] );
+			$patch['sync_history'] = array_slice( $history, -32 );
+		}
+		update_option( self::STATE_OPTION, array_merge( $state, $patch ), false );
 	}
 
 	/**
@@ -491,9 +505,11 @@ class TFWP_Sync {
 	 * @param int    $rows
 	 * @param float  $started
 	 * @param bool   $persist Whether to write the outcome to the state option.
+	 * @param string $stage Failure stage for local diagnostics.
+	 * @param WP_Error|null $error Optional cause. Only known codes enter history.
 	 * @return array
 	 */
-	private static function result( $status, $message, $rows, $started, $persist = true ) {
+	private static function result( $status, $message, $rows, $started, $persist = true, $stage = '', $error = null ) {
 		$duration = round( microtime( true ) - $started, 2 );
 
 		if ( $persist ) {
@@ -504,8 +520,14 @@ class TFWP_Sync {
 				'duration'     => $duration,
 			);
 			if ( 'error' === $status ) {
-				$current           = self::state();
-				$patch['failures'] = (int) $current['failures'] + 1;
+				$current                = self::state();
+				$patch['failures']      = (int) $current['failures'] + 1;
+				$patch['failure_stage'] = $stage;
+				if ( $error && preg_match( '/^tfwp_feed_http_([45][0-9]{2})$/D', $error->get_error_code(), $matches ) ) {
+					$patch['failure_stage'] = 'HTTP ' . $matches[1];
+				} elseif ( $error && in_array( $error->get_error_code(), array( 'tfwp_feed_truncated', 'tfwp_feed_corrupt', 'tfwp_import_empty', 'tfwp_import_shrunk', 'tfwp_breaker_open', 'tfwp_lock_lost' ), true ) ) {
+					$patch['failure_stage'] = substr( $error->get_error_code(), 5 );
+				}
 			}
 			self::update_state( $patch );
 		}

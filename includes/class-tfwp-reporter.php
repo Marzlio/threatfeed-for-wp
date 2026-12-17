@@ -439,8 +439,10 @@ class TFWP_Reporter {
 
 			self::save_state(
 				array(
-					'last_run'   => time(),
-					'last_error' => substr( $response->get_error_message(), 0, 255 ),
+					'last_run'     => time(),
+					'failure_code' => $response->get_error_code(),
+					'last_dropped' => (int) $result['dropped'],
+					'last_error'   => substr( $response->get_error_message(), 0, 255 ),
 				)
 			);
 
@@ -965,7 +967,26 @@ class TFWP_Reporter {
 	}
 
 	private static function save_state( array $state ) {
-		update_option( self::STATE_OPTION, array_merge( self::state(), $state ), false );
+		$previous = self::state();
+		$history  = isset( $previous['flush_history'] ) && is_array( $previous['flush_history'] ) ? $previous['flush_history'] : array();
+		$failure  = $state['failure_code'] ?? '';
+		$outcome  = isset( $state['last_success'] ) ? 'response' : 'error';
+		if ( preg_match( '/^tfwp_http_([45][0-9]{2})$/D', $failure, $matches ) ) {
+			$outcome = 'HTTP ' . $matches[1];
+		} elseif ( in_array( $failure, array( 'tfwp_report_unacknowledged', 'tfwp_breaker_open', 'tfwp_bad_json' ), true ) ) {
+			$outcome = substr( $failure, 5 );
+		}
+		unset( $state['failure_code'] );
+		$history[] = array(
+			'utc'      => gmdate( 'Y-m-d H:i:s', $state['last_run'] ),
+			'outcome'  => $outcome,
+			'accepted' => $state['last_accepted'] ?? '-',
+			'rejected' => $state['last_rejected'] ?? '-',
+			'dropped'  => $state['last_dropped'] ?? 0,
+		);
+		unset( $state['last_dropped'] );
+		$state['flush_history'] = array_slice( $history, -32 );
+		update_option( self::STATE_OPTION, array_merge( $previous, $state ), false );
 	}
 
 	/**

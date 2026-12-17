@@ -287,6 +287,8 @@ class TFWP_Diagnostics {
 			'Duration (seconds)' => round( (float) $sync['duration'], 2 ),
 		);
 
+		$sections['Recent feed checks, UTC (up to 32)'] = array( 'table' => array_reverse( (array) ( $sync['sync_history'] ?? array() ) ) );
+
 		$breakers = array();
 		foreach ( array( 'feed', 'lookup', 'report' ) as $bucket ) {
 			if ( TFWP_API::breaker_open( $bucket ) ) {
@@ -306,24 +308,25 @@ class TFWP_Diagnostics {
 		$report                                        = TFWP_Reporter::state();
 		$oldest                                        = TFWP_Reporter::oldest_pending_age();
 		$sections['Reporting']                         = array(
-			'Enabled'                      => TFWP_Reporter::is_enabled(),
-			'Waiting to send'              => TFWP_Reporter::queue_size(),
-			'Oldest waiting (seconds)'     => ( null === $oldest ) ? '-' : (int) $oldest,
-			'Last flush'                   => self::utc( $report['last_run'] ),
-			'Last successful flush'        => self::utc( $report['last_success'] ),
-			'Sent in last flush'           => (int) $report['last_sent'],
-			'Accepted in last flush'       => (int) $report['last_accepted'],
-			'Rejected in last flush'       => (int) $report['last_rejected'],
-			'Last error'                   => (string) $report['last_error'],
-			'Block counts sent to server'  => TFWP_Stats::reporting_enabled(),
-			'Block counts waiting to send' => TFWP_Stats::pending_hits(),
+			'Enabled'                           => TFWP_Reporter::is_enabled(),
+			'Waiting to send'                   => TFWP_Reporter::queue_size(),
+			'Oldest waiting (seconds)'          => ( null === $oldest ) ? '-' : (int) $oldest,
+			'Last flush'                        => self::utc( $report['last_run'] ),
+			'Last successful flush'             => self::utc( $report['last_success'] ),
+			'Sent in last successful flush'     => (int) $report['last_sent'],
+			'Accepted in last successful flush' => (int) $report['last_accepted'],
+			'Rejected in last successful flush' => (int) $report['last_rejected'],
+			'Last error'                        => (string) $report['last_error'],
+			'Block counts sent to server'       => TFWP_Stats::reporting_enabled(),
+			'Block counts waiting to send'      => TFWP_Stats::pending_hits(),
 		);
 		$week_jails                                    = self::jail_week();
 		$sections['Reporting']['Jail strikes, 7 days'] = (int) $week_jails['jail_strikes_7d'];
 		$sections['Reporting']['Jail bans, 7 days']    = (int) $week_jails['jail_bans_7d'];
 		$sections['Reporting']['Reports queued, 7 days'] = (int) $week_jails['reports_queued_7d'];
 
-		$sections['Report queue by category'] = array( 'table' => self::queue_by_category() );
+		$sections['Recent report batches, UTC (up to 32)'] = array( 'table' => array_reverse( (array) ( $report['flush_history'] ?? array() ) ) );
+		$sections['Report queue by category']              = array( 'table' => self::queue_by_category() );
 
 		$jails = array();
 		foreach ( TFWP_Jail_Manager::activity( 7 * DAY_IN_SECONDS ) as $name => $row ) {

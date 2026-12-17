@@ -5,6 +5,12 @@ those notes are what a site shows under "View details" before it updates. Keep
 the entries short and written for a site owner: what changes for them, and what
 stays off until they switch it on.
 
+## 0.2.10
+
+### Added
+
+The diagnostics download now shows up to 32 recent feed checks and 32 report batches, including failures, rejections and dropped reports. This local history begins after the update and survives a successful retry. It contains no request bodies, addresses or credentials. Blocking and feed settings stay the same.
+
 ## 0.2.9
 
 ### Added

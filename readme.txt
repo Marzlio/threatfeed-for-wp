@@ -3,7 +3,7 @@ Tags: security, firewall, blocklist, two-factor, login security
 Requires at least: 5.8
 Tested up to: 7.1
 Requires PHP: 7.4
-Stable tag: 0.2.10
+Stable tag: 0.2.11
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -94,6 +94,9 @@ Only if you configure the Cloudflare edge export. The blocklist addresses are se
 
 == Changelog ==
 
+= 0.2.11 =
+Optional site-labelled diagnostics with local support ID, heartbeat history, import performance, range counts and health summaries. The standard download omits the domain and support ID.
+
 = 0.2.10 =
 Download diagnostics now includes up to 32 recent feed checks and 32 report batches. History starts after updating and stays on this site.
 
@@ -145,6 +148,9 @@ Download diagnostics now includes up to 32 recent feed checks and 32 report batc
 The full notes for every version are in CHANGELOG.md and under Threatfeed → Status → Documentation → Changelog.
 
 == Upgrade Notice ==
+
+= 0.2.11 =
+Optional site-labelled diagnostics with local support ID, heartbeat history, import performance, range counts and health summaries. The standard download omits the domain and support ID.
 
 = 0.2.10 =
 Download diagnostics now includes up to 32 recent feed checks and 32 report batches. History starts after updating and stays on this site.

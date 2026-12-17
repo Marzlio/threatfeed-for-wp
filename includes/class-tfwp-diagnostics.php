@@ -29,14 +29,39 @@ class TFWP_Diagnostics {
 	/* ---------------------------------------------------------------- output */
 
 	/**
-	 * Send the file to the browser and stop.
+	 * Keep only DNS labels. Fall back to the private filename for IPs or invalid hosts.
+	 *
+	 * @param string|false|null $domain Optional configured site domain.
+	 * @return string
 	 */
-	public static function download() {
-		$body = self::render( self::collect() );
+	public static function filename( $domain = '' ) {
+		$domain = strtolower( rtrim( (string) $domain, '.' ) );
+		$label  = '';
+		if ( strlen( $domain ) <= 180 && false !== strpos( $domain, '.' ) && ! filter_var( $domain, FILTER_VALIDATE_IP ) && filter_var( $domain, FILTER_VALIDATE_DOMAIN, FILTER_FLAG_HOSTNAME ) ) {
+			$label = $domain . '-';
+		}
+		return 'threatfeed-diagnostics-' . $label . gmdate( 'Ymd-His' ) . '.txt';
+	}
+
+	/**
+	 * Send the file to the browser and stop.
+	 *
+	 * @param string|false|null $domain Optional configured site domain.
+	 */
+	public static function download( $domain = '' ) {
+		$sections = self::collect();
+		$filename = self::filename( $domain );
+		if ( ! preg_match( '/^threatfeed-diagnostics-\d{8}-\d{6}\.txt$/D', $filename ) ) {
+			$local = get_option( 'tfwp_local_installation', array() );
+			if ( isset( $local['id'] ) && wp_is_uuid( $local['id'], 4 ) ) {
+				$sections['Installation']['Local support ID'] = $local['id'];
+			}
+		}
+		$body = self::render( $sections );
 
 		nocache_headers();
 		header( 'Content-Type: text/plain; charset=utf-8' );
-		header( 'Content-Disposition: attachment; filename="threatfeed-diagnostics-' . gmdate( 'Ymd-Hi' ) . '.txt"' );
+		header( 'Content-Disposition: attachment; filename="' . $filename . '"' );
 		header( 'Content-Length: ' . strlen( $body ) );
 		header( 'X-Content-Type-Options: nosniff' );
 
@@ -249,25 +274,28 @@ class TFWP_Diagnostics {
 
 		$sections = array();
 
+		$local                    = get_option( 'tfwp_local_installation', array() );
 		$sections['Installation'] = array(
-			'Generated'           => self::utc( time() ),
-			'Plugin version'      => defined( 'TFWP_VERSION' ) ? TFWP_VERSION : '?',
-			'WordPress'           => isset( $wp_version ) ? (string) $wp_version : '?',
-			'PHP'                 => PHP_VERSION,
-			'Database'            => method_exists( $wpdb, 'db_version' ) ? (string) $wpdb->db_version() : '?',
-			'Multisite'           => function_exists( 'is_multisite' ) && is_multisite(),
-			'Mode'                => TFWP_Settings::mode(),
-			'Confidence floor'    => TFWP_Settings::min_confidence(),
-			'Kill switch on'      => TFWP_Failsafe::is_disabled(),
-			'API address set'     => '' !== TFWP_Settings::api_url_source(),
-			'API key set'         => '' !== TFWP_Settings::api_key_source(),
-			'API address from'    => self::place( TFWP_Settings::api_url_source() ),
-			'API key from'        => self::place( TFWP_Settings::api_key_source() ),
-			'Saved key sealed by' => 'none' === TFWP_Connection::get()['state'] ? '-' : ( 'unreadable' === TFWP_Connection::get()['state'] ? 'unreadable' : TFWP_Connection::protected_by() ),
-			'Must-use loader'     => defined( 'WPMU_PLUGIN_DIR' ) && file_exists( WPMU_PLUGIN_DIR . '/tfwp-loader.php' ),
-			'Trusted proxies set' => ! empty( TFWP_Settings::trusted_proxies() ),
-			'Memory limit'        => (string) ini_get( 'memory_limit' ),
-			'Max execution time'  => (string) ini_get( 'max_execution_time' ),
+			'Diagnostics schema'     => 2,
+			'Version first observed' => ( $local['version'] ?? '' ) === TFWP_VERSION ? self::utc( $local['since'] ?? 0 ) : 'unknown',
+			'Generated'              => self::utc( time() ),
+			'Plugin version'         => defined( 'TFWP_VERSION' ) ? TFWP_VERSION : '?',
+			'WordPress'              => isset( $wp_version ) ? (string) $wp_version : '?',
+			'PHP'                    => PHP_VERSION,
+			'Database'               => method_exists( $wpdb, 'db_version' ) ? (string) $wpdb->db_version() : '?',
+			'Multisite'              => function_exists( 'is_multisite' ) && is_multisite(),
+			'Mode'                   => TFWP_Settings::mode(),
+			'Confidence floor'       => TFWP_Settings::min_confidence(),
+			'Kill switch on'         => TFWP_Failsafe::is_disabled(),
+			'API address set'        => '' !== TFWP_Settings::api_url_source(),
+			'API key set'            => '' !== TFWP_Settings::api_key_source(),
+			'API address from'       => self::place( TFWP_Settings::api_url_source() ),
+			'API key from'           => self::place( TFWP_Settings::api_key_source() ),
+			'Saved key sealed by'    => 'none' === TFWP_Connection::get()['state'] ? '-' : ( 'unreadable' === TFWP_Connection::get()['state'] ? 'unreadable' : TFWP_Connection::protected_by() ),
+			'Must-use loader'        => defined( 'WPMU_PLUGIN_DIR' ) && file_exists( WPMU_PLUGIN_DIR . '/tfwp-loader.php' ),
+			'Trusted proxies set'    => ! empty( TFWP_Settings::trusted_proxies() ),
+			'Memory limit'           => (string) ini_get( 'memory_limit' ),
+			'Max execution time'     => (string) ini_get( 'max_execution_time' ),
 		);
 
 		$sync                       = TFWP_Sync::state();
@@ -287,6 +315,7 @@ class TFWP_Diagnostics {
 			'Duration (seconds)' => round( (float) $sync['duration'], 2 ),
 		);
 
+		$sections['Last successful full import']        = $sync['import_metrics'] ?? array( 'Measurements' => 'pending next full import' );
 		$sections['Recent feed checks, UTC (up to 32)'] = array( 'table' => array_reverse( (array) ( $sync['sync_history'] ?? array() ) ) );
 
 		$breakers = array();
@@ -295,8 +324,9 @@ class TFWP_Diagnostics {
 				$breakers[] = $bucket;
 			}
 		}
-		$heartbeat                  = TFWP_Heartbeat::state();
-		$sections['Server contact'] = array(
+		$heartbeat                                     = TFWP_Heartbeat::state();
+		$sections['Recent heartbeats, UTC (up to 32)'] = array( 'table' => array_reverse( (array) ( $heartbeat['history'] ?? array() ) ) );
+		$sections['Server contact']                    = array(
 			'Heartbeat on'           => TFWP_Heartbeat::is_enabled(),
 			'Heartbeat last attempt' => self::utc( $heartbeat['last_attempt'] ),
 			'Heartbeat last success' => self::utc( $heartbeat['last_success'] ),
@@ -393,23 +423,28 @@ class TFWP_Diagnostics {
 
 		$sections['Decision log per day, last 14 days'] = array( 'table' => self::log_per_day() );
 
-		$cron  = TFWP_Cron::state();
-		$tasks = array(
+		$cron    = TFWP_Cron::state();
+		$tasks   = array(
 			'WP-Cron disabled in wp-config'     => defined( 'DISABLE_WP_CRON' ) && DISABLE_WP_CRON,
 			'Plugin ran its own schedule (24h)' => TFWP_Cron::recently_rescued(),
 			'Own schedule last run'             => self::utc( $cron['last_run'] ),
 			'Own schedule runs'                 => (int) $cron['runs'],
 		);
+		$overdue = 0;
 		foreach ( TFWP_Cron::HOOKS as $hook ) {
 			$next = (int) wp_next_scheduled( $hook );
 			if ( $next < 1 ) {
 				$tasks[ 'Next ' . $hook ] = 'not scheduled';
 			} else {
-				$late                     = time() - $next;
+				$late = time() - $next;
+				if ( $late > TFWP_Cron::OVERDUE ) {
+					++$overdue;
+				}
 				$tasks[ 'Next ' . $hook ] = self::utc( $next ) . ( $late > 0 ? ' (overdue by ' . $late . ' s)' : '' );
 			}
 		}
-		$sections['Scheduled tasks'] = $tasks;
+		$tasks['Tasks overdue by more than 20 minutes'] = $overdue;
+		$sections['Scheduled tasks']                    = $tasks;
 
 		$sizes = array();
 		foreach ( array_keys( TFWP_Install::TABLES ) as $short ) {
@@ -426,8 +461,15 @@ class TFWP_Diagnostics {
 			'Last check note' => (string) $update['error'],
 		);
 
-		$sections['Other'] = array(
-			'Vulnerable items found' => class_exists( 'TFWP_Vulnerabilities' ) ? count( TFWP_Vulnerabilities::findings() ) : 0,
+		$findings = class_exists( 'TFWP_Vulnerabilities' ) ? TFWP_Vulnerabilities::findings() : array();
+		$severity = array_fill_keys( array( 'critical', 'high', 'medium', 'low', 'unknown' ), 0 );
+		foreach ( $findings as $finding ) {
+			$key = strtolower( (string) ( $finding['severity'] ?? '' ) );
+			++$severity[ isset( $severity[ $key ] ) ? $key : 'unknown' ];
+		}
+		$sections['Current findings by severity'] = $severity;
+		$sections['Other']                        = array(
+			'Vulnerable items found' => count( $findings ),
 			'Users with two-factor'  => class_exists( 'TFWP_Login' ) ? TFWP_Login::enrolled_count() : 0,
 			'Edge export targets'    => empty( TFWP_Export::targets() ) ? 'none' : implode( ', ', TFWP_Export::targets() ),
 			'Allowlist entries'      => count( (array) TFWP_Settings::allowlist() ),

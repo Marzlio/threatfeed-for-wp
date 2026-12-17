@@ -5,6 +5,12 @@ those notes are what a site shows under "View details" before it updates. Keep
 the entries short and written for a site owner: what changes for them, and what
 stays off until they switch it on.
 
+## 0.2.11
+
+### Added
+
+Download diagnostics with an optional site domain in the filename and a local support ID in the report. The standard download omits both. Reports include recent heartbeats, submitted batch sizes, overdue tasks, vulnerability counts by severity and the first observed time of this version. After the next full import, see IPv4 and IPv6 range counts, timing and request peak memory. These additions stay local and leave protection settings unchanged.
+
 ## 0.2.10
 
 ### Added

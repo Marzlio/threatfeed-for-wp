@@ -440,6 +440,7 @@ class TFWP_Reporter {
 			self::save_state(
 				array(
 					'last_run'     => time(),
+					'batch_size'   => count( $ids ),
 					'failure_code' => $response->get_error_code(),
 					'last_dropped' => (int) $result['dropped'],
 					'last_error'   => substr( $response->get_error_message(), 0, 255 ),
@@ -462,6 +463,7 @@ class TFWP_Reporter {
 			array(
 				'last_run'      => time(),
 				'last_success'  => time(),
+				'batch_size'    => count( $ids ),
 				'last_sent'     => $result['sent'],
 				'last_accepted' => isset( $response['accepted'] ) ? (int) $response['accepted'] : 0,
 				'last_rejected' => $result['rejected'],
@@ -978,13 +980,18 @@ class TFWP_Reporter {
 		}
 		unset( $state['failure_code'] );
 		$history[] = array(
-			'utc'      => gmdate( 'Y-m-d H:i:s', $state['last_run'] ),
-			'outcome'  => $outcome,
-			'accepted' => $state['last_accepted'] ?? '-',
-			'rejected' => $state['last_rejected'] ?? '-',
-			'dropped'  => $state['last_dropped'] ?? 0,
+			'utc'       => gmdate( 'Y-m-d H:i:s', $state['last_run'] ),
+			'outcome'   => $outcome,
+			'accepted'  => $state['last_accepted'] ?? '-',
+			'rejected'  => $state['last_rejected'] ?? '-',
+			'dropped'   => $state['last_dropped'] ?? 0,
+			'submitted' => $state['batch_size'] ?? '-',
 		);
-		unset( $state['last_dropped'] );
+		unset( $state['last_dropped'], $state['batch_size'] );
+		foreach ( $history as &$row ) {
+			$row['submitted'] = $row['submitted'] ?? '-';
+		}
+		unset( $row );
 		$state['flush_history'] = array_slice( $history, -32 );
 		update_option( self::STATE_OPTION, array_merge( $previous, $state ), false );
 	}

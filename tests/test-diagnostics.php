@@ -15,6 +15,11 @@ function check( $label, $cond ) {
 	}
 }
 
+check( 'named download uses a normalised domain', 1 === preg_match( '/^threatfeed-diagnostics-shop\.example\.org-\d{8}-\d{6}\.txt$/', TFWP_Diagnostics::filename( 'Shop.Example.org.' ) ) );
+foreach ( array( '', false, null, 'localhost', '192.0.2.3', '[::1]', 'site.example/path', "bad.example\r\nX: value", 'site.example?key=secret' ) as $unsafe ) {
+	check( 'private filename fallback', 1 === preg_match( '/^threatfeed-diagnostics-\d{8}-\d{6}\.txt$/', TFWP_Diagnostics::filename( $unsafe ) ) );
+}
+
 echo "== addresses ==\n";
 check( 'an IPv4 address keeps its first two numbers', '203.0.x.x' === TFWP_Diagnostics::mask_ip( '203.0.113.77' ) );
 check( 'an IPv6 address keeps its first two groups', '2001:db8:x' === TFWP_Diagnostics::mask_ip( '2001:db8:85a3::8a2e:370:7334' ) );

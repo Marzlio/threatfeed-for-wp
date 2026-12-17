@@ -84,9 +84,14 @@ class TFWP_Heartbeat {
 				// An older server. Not an error, and not worth asking every
 				// fifteen minutes.
 				set_transient( self::UNSUPPORTED_KEY, 1, DAY_IN_SECONDS );
-				return self::result( false, 'This Threatfeed server has no heartbeat endpoint yet.' );
+				return self::result( false, 'This Threatfeed server has no heartbeat endpoint yet.', 'HTTP ' . (int) $data['status'] );
 			}
-			return self::result( false, $response->get_error_message() );
+			$status  = is_array( $data ) ? (int) ( $data['status'] ?? 0 ) : 0;
+			$outcome = ( $status >= 400 && $status <= 599 ) ? 'HTTP ' . $status : 'error';
+			if ( false !== strpos( $response->get_error_message(), 'cURL error 28:' ) ) {
+				$outcome = 'timeout';
+			}
+			return self::result( false, $response->get_error_message(), $outcome );
 		}
 
 		return self::result( true, 'Heartbeat sent.' );
@@ -193,12 +198,18 @@ class TFWP_Heartbeat {
 		);
 	}
 
-	private static function result( $sent, $message ) {
-		$state = self::state();
-		$patch = array(
+	private static function result( $sent, $message, $outcome = 'skipped' ) {
+		$state            = self::state();
+		$patch            = array(
 			'last_attempt' => time(),
 			'last_message' => substr( (string) $message, 0, 255 ),
 		);
+		$history          = is_array( $state['history'] ?? null ) ? $state['history'] : array();
+		$history[]        = array(
+			'utc'     => gmdate( 'Y-m-d H:i:s', $patch['last_attempt'] ),
+			'outcome' => $sent ? 'sent' : $outcome,
+		);
+		$patch['history'] = array_slice( $history, -32 );
 		if ( $sent ) {
 			$patch['last_success'] = time();
 		}

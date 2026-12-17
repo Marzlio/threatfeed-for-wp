@@ -181,6 +181,10 @@ class TFWP_Admin {
 				$screen = self::SETTINGS_SLUG;
 				break;
 
+			case 'download_diagnostics_named':
+				TFWP_Diagnostics::download( wp_parse_url( home_url(), PHP_URL_HOST ) );
+				return;
+
 			case 'download_diagnostics':
 				// Sends a text file and exits; nothing is stored or changed.
 				TFWP_Diagnostics::download();
@@ -2353,10 +2357,11 @@ class TFWP_Admin {
 
 	private static function section_download() {
 		self::card_open( 'Diagnostics file' );
-		echo '<p>One text file with what this page shows and more: versions, sync and report state, jail strikes and bans per day, blocks per day, scheduled tasks and table sizes. Send it to whoever supports this site when something looks wrong.</p>';
+		echo '<p>One text file with what this page shows and more: versions, sync and report state, jail strikes and bans per day, blocks per day, scheduled tasks and table sizes. The optional named download includes the site domain in the filename and a local support ID in the report. Use the standard download to omit both.</p>';
 		echo '<p>It holds counts, settings and timings only. There is no API key, username, request path or site address in it, and attacker addresses are cut down to their network.</p>';
 		echo '<div class="tfwp-actions" style="margin-top:14px">';
 		self::action_button( 'download_diagnostics', 'Download diagnostics' );
+		self::action_button( 'download_diagnostics_named', 'Download with site domain in filename' );
 		echo '</div>';
 		self::card_close( 'Nothing is sent anywhere. The file goes to your browser.' );
 	}

@@ -156,7 +156,9 @@ class TFWP_Sync {
 			$etag = '';
 		}
 
-		$response = TFWP_API::fetch_feed( self::FEED, $file, $etag, $floor, $manual );
+		$download_start = microtime( true );
+		$response       = TFWP_API::fetch_feed( self::FEED, $file, $etag, $floor, $manual );
+		$download_time  = microtime( true ) - $download_start;
 
 		if ( is_wp_error( $response ) ) {
 			self::delete_file( $file );
@@ -186,7 +188,8 @@ class TFWP_Sync {
 		// so the shrink guard would refuse the very thing that was asked for.
 		$floor_changed = ( (int) $state['floor'] !== $floor ) && (int) $state['last_run'] > 0;
 
-		$imported = self::import_file(
+		$import_start = microtime( true );
+		$imported     = self::import_file(
 			$file,
 			! empty( $response['trailer'] ),
 			$accept_smaller || $floor_changed,
@@ -201,18 +204,26 @@ class TFWP_Sync {
 
 		self::update_state(
 			array(
-				'etag'         => (string) $response['etag'],
-				'rows'         => $imported['rows'],
-				'floor'        => $floor,
-				'verified'     => $imported['verified'] ? 1 : 0,
-				'last_skipped' => $imported['skipped'],
-				'last_run'     => time(),
-				'last_checked' => time(),
-				'last_success' => time(),
-				'failures'     => 0,
-				'last_status'  => 'ok',
-				'last_error'   => '',
-				'duration'     => round( microtime( true ) - $started, 2 ),
+				'etag'           => (string) $response['etag'],
+				'import_metrics' => array(
+					'ipv4'               => $imported['ipv4'],
+					'ipv6'               => $imported['rows'] - $imported['ipv4'],
+					'download_s'         => round( $download_time, 3 ),
+					'db_s'               => round( $imported['db_time'], 3 ),
+					'processing_s'       => round( max( 0, microtime( true ) - $import_start - $imported['db_time'] ), 3 ),
+					'request_peak_bytes' => memory_get_peak_usage( true ),
+				),
+				'rows'           => $imported['rows'],
+				'floor'          => $floor,
+				'verified'       => $imported['verified'] ? 1 : 0,
+				'last_skipped'   => $imported['skipped'],
+				'last_run'       => time(),
+				'last_checked'   => time(),
+				'last_success'   => time(),
+				'failures'       => 0,
+				'last_status'    => 'ok',
+				'last_error'     => '',
+				'duration'       => round( microtime( true ) - $started, 2 ),
 			)
 		);
 
@@ -239,11 +250,14 @@ class TFWP_Sync {
 			return new WP_Error( 'tfwp_feed_missing', 'The downloaded feed could not be read.' );
 		}
 
+		$ipv4     = 0;
+		$db_start = microtime( true );
 		if ( ! TFWP_Store::prepare_import() ) {
 			return new WP_Error( 'tfwp_import_table', 'The staging table could not be created.' );
 		}
 
-		$handle = fopen( $file, 'rb' ); // phpcs:ignore WordPress.WP.AlternativeFunctions
+		$db_time = microtime( true ) - $db_start;
+		$handle  = fopen( $file, 'rb' ); // phpcs:ignore WordPress.WP.AlternativeFunctions
 		if ( false === $handle ) {
 			return new WP_Error( 'tfwp_feed_open', 'The downloaded feed could not be opened.' );
 		}
@@ -302,10 +316,15 @@ class TFWP_Sync {
 				continue;
 			}
 
+			if ( false === strpos( $value, ':' ) ) {
+				++$ipv4;
+			}
 			$batch[] = $bounds;
 
 			if ( count( $batch ) >= self::BATCH ) {
+				$db_start = microtime( true );
 				$inserted = TFWP_Store::insert_import_batch( $batch );
+				$db_time += microtime( true ) - $db_start;
 				if ( false === $inserted ) {
 					fclose( $handle ); // phpcs:ignore WordPress.WP.AlternativeFunctions
 					return self::insert_failed();
@@ -335,7 +354,9 @@ class TFWP_Sync {
 		}
 
 		if ( ! empty( $batch ) ) {
+			$db_start = microtime( true );
 			$inserted = TFWP_Store::insert_import_batch( $batch );
+			$db_time += microtime( true ) - $db_start;
 			if ( false === $inserted ) {
 				return self::insert_failed();
 			}
@@ -381,12 +402,15 @@ class TFWP_Sync {
 			);
 		}
 
+		$db_start = microtime( true );
 		if ( ! TFWP_Store::swap_import() ) {
 			return new WP_Error( 'tfwp_import_swap', 'The staged blocklist could not be swapped in.' );
 		}
 
 		return array(
 			'rows'     => $rows,
+			'ipv4'     => $ipv4,
+			'db_time'  => $db_time + ( microtime( true ) - $db_start ),
 			'skipped'  => $skipped,
 			'verified' => null !== $declared,
 		);

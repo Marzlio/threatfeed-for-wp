@@ -13,6 +13,19 @@ if ( ! defined( 'ABSPATH' ) ) {
 
 class TFWP_Install {
 
+	/** Local support identity only. Never use this ID for authentication. */
+	public static function observe_version() {
+		$record = get_option( 'tfwp_local_installation', array() );
+		if ( ! is_array( $record ) || empty( $record['id'] ) ) {
+			$record = array( 'id' => wp_generate_uuid4() );
+		}
+		if ( ( $record['version'] ?? '' ) !== TFWP_VERSION ) {
+			$record['version'] = TFWP_VERSION;
+			$record['since']   = time();
+			update_option( 'tfwp_local_installation', $record, false );
+		}
+	}
+
 	const DB_VERSION_OPTION = 'tfwp_db_version';
 	const DB_VERSION        = 5;
 

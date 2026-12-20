@@ -556,6 +556,8 @@ class TFWP_Sync {
 			self::update_state( $patch );
 		}
 
+		TFWP_WP_Day::sync( $status );
+
 		return array(
 			'status'   => $status,
 			'message'  => $message,

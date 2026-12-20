@@ -1,6 +1,7 @@
 <?php
 // Exercise the same state transitions as a site upgraded without any history.
 define( 'ABSPATH', '/tmp/' );
+require_once __DIR__ . '/../includes/class-tfwp-wp-day.php';
 require_once __DIR__ . '/../includes/class-tfwp-sync.php';
 require_once __DIR__ . '/../includes/class-tfwp-reporter.php';
 

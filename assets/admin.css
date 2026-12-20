@@ -1365,3 +1365,75 @@
 	border: 1px solid var(--tfwp-line);
 	border-radius: 6px;
 }
+
+/* ---------------------------------------------- channels, on Diagnostics */
+
+.tfwp-card > header .tfwp-card-side {
+	display: flex;
+	align-items: center;
+	flex-wrap: wrap;
+	justify-content: flex-end;
+	gap: 6px 10px;
+	text-align: right;
+}
+
+.tfwp-card[id] {
+	scroll-margin-top: 48px;
+}
+
+.tfwp-card[id]:target {
+	border-color: var(--tfwp-accent);
+	box-shadow: 0 0 0 1px var(--tfwp-accent);
+}
+
+/* The line colour shows through the gaps, so the dividers are right however
+   the five items wrap. */
+.tfwp-channels {
+	display: flex;
+	flex-wrap: wrap;
+	gap: 1px;
+	overflow: hidden;
+	border-radius: 0 0 8px 8px;
+	background: var(--tfwp-line);
+}
+
+.tfwp-channels .tfwp-status-item {
+	flex: 1 1 170px;
+	border: 0;
+	background: var(--tfwp-surface);
+}
+
+.tfwp-way {
+	min-height: 2.8em;
+	margin-bottom: 6px;
+	color: var(--tfwp-muted);
+	font-size: 11px;
+	font-weight: 600;
+	letter-spacing: 0.04em;
+	text-transform: uppercase;
+}
+
+.tfwp-channels .tfwp-status-item h3 {
+	color: var(--tfwp-ink);
+	font-size: 13px;
+	font-weight: 600;
+}
+
+.tfwp-group {
+	margin: 28px 0 12px;
+}
+
+.tfwp-group h2 {
+	margin: 0 0 2px;
+	padding: 0;
+	font-size: 13px;
+	font-weight: 600;
+	letter-spacing: 0.04em;
+	text-transform: uppercase;
+}
+
+.tfwp-group p {
+	margin: 0;
+	color: var(--tfwp-muted);
+	font-size: 13px;
+}

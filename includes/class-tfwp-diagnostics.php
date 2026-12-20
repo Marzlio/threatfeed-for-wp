@@ -254,8 +254,17 @@ class TFWP_Diagnostics {
 			if ( '' === $table ) {
 				continue;
 			}
+			if ( 'reports_queued_7d' === $key && ! TFWP_Install::table_exists( 'report_queue' ) ) {
+				$out[ $key ] = null;
+				continue;
+			}
 			// phpcs:ignore WordPress.DB.DirectDatabaseQuery, WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- custom table, name from $wpdb->prefix.
-			$out[ $key ] = (int) $wpdb->get_var( $wpdb->prepare( "SELECT COUNT(*) FROM {$table} WHERE created_at >= %d", $cutoff ) );
+			$count = $wpdb->get_var( $wpdb->prepare( "SELECT COUNT(*) FROM {$table} WHERE created_at >= %d", $cutoff ) );
+			if ( 'reports_queued_7d' === $key && ( null === $count || ! is_numeric( $count ) ) ) {
+				$out[ $key ] = null;
+				continue;
+			}
+			$out[ $key ] = (int) $count;
 		}
 		$wpdb->suppress_errors( $suppress );
 
@@ -353,7 +362,7 @@ class TFWP_Diagnostics {
 		$week_jails                                    = self::jail_week();
 		$sections['Reporting']['Jail strikes, 7 days'] = (int) $week_jails['jail_strikes_7d'];
 		$sections['Reporting']['Jail bans, 7 days']    = (int) $week_jails['jail_bans_7d'];
-		$sections['Reporting']['Reports queued, 7 days'] = (int) $week_jails['reports_queued_7d'];
+		$sections['Reporting']['Reports queued, 7 days'] = $week_jails['reports_queued_7d'];
 
 		$sections['Recent report batches, UTC (up to 32)'] = array( 'table' => array_reverse( (array) ( $report['flush_history'] ?? array() ) ) );
 		$sections['Report queue by category']              = array( 'table' => self::queue_by_category() );
@@ -594,7 +603,7 @@ class TFWP_Diagnostics {
 		global $wpdb;
 
 		$table = TFWP_Install::table( 'report_queue' );
-		if ( '' === $table ) {
+		if ( '' === $table || ! TFWP_Install::table_exists( 'report_queue' ) ) {
 			return array();
 		}
 

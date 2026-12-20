@@ -5,6 +5,46 @@ those notes are what a site shows under "View details" before it updates. Keep
 the entries short and written for a site owner: what changes for them, and what
 stays off until they switch it on.
 
+## 0.3.0
+
+This is the stable release after 0.2.11. Protection settings stay as they are. New health reports stay off until you turn them on.
+
+Daily UTC totals are a separate opt-in. They stay off by default. This restricted private preview runs only on provisioned sites. It does not activate community reporting.
+
+Optional site-bound health reports can be previewed, submitted by hand and approved on this site. Hourly polling starts disabled, and the local history stays bounded. The status screen separates feed sync, reporting, heartbeat and optional diagnostics. Free-text reasons and request details stay on this site. On Linux, the heartbeat may include the host's uptime in whole seconds and the scope host. Both fields are left out when they cannot be read.
+
+Report retries keep their original batch and need a matching receipt. A failed database read no longer clears a pending report. Once the database recovers, the plugin can reuse the original batch and avoid counting it twice. The plugin saves the matching receipt before it updates the queue, so an interrupted update can finish locally without sending the batch again. New manual reports keep their sent marker even if a scheduled retry completes them.
+
+When the server asks the site to wait before retrying, the plugin honors delays of up to 24 hours. Overlapping report runs check ownership and the saved settings. A late reply cannot pause a newer run or clear its error. An invalid report counts against the observation that was sent. A delayed response cannot replace a newer pending batch, and retrying a saved refusal no longer charges the same attempt twice. A change in capitalisation keeps the updated observation in the queue. Identical observations queued in the same second now have distinct local IDs.
+
+If the report queue cannot be read, status and heartbeat say it is unavailable instead of showing zero. Diagnostics that need a count are left out until the queue can be read. A queue that was read and is empty still shows zero.
+
+Queued reports with no saved payload need review before upgrading. Older snapshots with indistinguishable observations need review. Wait for pending batches to close before any downgrade.
+
+## 0.3.0-rc.3
+
+When the server asks your site to wait before retrying, the plugin now honors delays of up to 24 hours.
+
+Overlapping report runs now check ownership and saved settings when updating the queue and its status. Changing a saved key during a refusal leaves unresolved reports in place. A late reply can no longer pause a newer run or clear its error. Retries check the saved rate limit even when a page has already read an older status.
+
+An invalid report now counts against the observation that was sent. A delayed response cannot replace a newer pending batch, and retrying a saved refusal no longer charges the same attempt twice.
+
+A failed database read no longer clears a pending report batch. Once the database recovers, the plugin can reuse the original batch ID and avoid counting a report twice.
+
+When an observation changes while a report is awaiting a reply, even a change in capitalisation now keeps the updated observation in the queue. The comparison also handles older tables that use a different character set from the database connection.
+
+The plugin now saves the matching receipt before updating the queue. After an interrupted update it can finish locally without sending the batch again. New manual reports keep their sent marker even if a scheduled retry completes them.
+
+Identical observations queued in the same second now have distinct local IDs. The plugin checks that the batch has closed before announcing success. Changing a key after the queue update no longer stalls a confirmed batch. Older snapshots with indistinguishable observations need review.
+
+## 0.3.0-rc.2
+
+Report retries retain their original batch and require a matching receipt. Queued reports with no saved payload need review before upgrading. Free-text reasons and request details stay local. The status screen separates feed sync, reporting, heartbeat and optional diagnostics. On Linux, the heartbeat may include the host's uptime in whole seconds and the scope host. Both fields are left out when that cannot be read. Protection settings are unchanged.
+
+## 0.3.0-rc.1
+
+Optional site-bound health reports with preview, manual submission, approval, opt-in hourly polling and bounded local history.
+
 ## 0.2.11
 
 ### Added

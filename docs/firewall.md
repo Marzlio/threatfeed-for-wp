@@ -106,9 +106,10 @@ wp tfwp enable     # removes it
 ```
 
 Either one halts everything: no request is blocked, no jail records a hit, no
-report is queued or sent, no sync runs, no heartbeat is sent and nothing is
-exported to the edge. That is deliberate: a site with the kill switch on should
-not still be pulling 6MB an hour.
+report is queued or sent, no sync runs, no heartbeat is sent, optional
+health-report sharing stops, and nothing is exported to the edge. That is
+deliberate: a site with the kill switch on should not still be pulling 6MB an
+hour.
 
 Two things it cannot do. It cannot take back a list already pushed to nginx or
 Cloudflare, which keep denying it until you remove it there. And because the

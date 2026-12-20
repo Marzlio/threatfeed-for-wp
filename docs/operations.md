@@ -12,7 +12,17 @@ hears from a site when there is a feed to pull or an attacker to report, so a
 site that has quietly stopped working looks like a site having a quiet day.
 
 What is sent is a small set of numbers and flags plus the site's hostname.
-Nothing about visitors, users or content. To see exactly what would go out:
+Nothing about visitors, users or content. On Linux, when `/proc/uptime` can be
+read, two more fields are included: `uptime_seconds`, the whole seconds the
+host has been up (0 to 2147483647), and `uptime_scope` set to `host`. That is
+the machine's uptime, not how long the PHP request has been running. If the
+file cannot be read, the value is unusable, or the two fields would make the
+status larger than the server keeps, both are left out and the rest of the
+check-in is unchanged. There is no separate setting for them.
+
+The plugin targets 40 fields and 4096 bytes for older receivers. Updated
+central servers reserve two additional slots for uptime but keep the same byte
+limit. Inspect the payload locally before sending it.
 
 ```sh
 wp tfwp heartbeat --show
@@ -163,10 +173,29 @@ wp tfwp disable | wp tfwp enable                    Create or remove the kill-sw
 `export` exit non-zero on failure, so cron will tell you. The status screen
 Reporting table can send, block or unblock a queued address without WP-CLI.
 
+## Optional health report
+
+Threatfeed → Status → Diagnostics → *Share a health report* can send one small
+JSON document after an administrator approves the exact body. It is separate
+from the heartbeat. Polling starts off. Hourly polling, once enabled, sends
+only the site identifier and the plugin kind, and each requested upload still
+needs approval. The body is blocklist size, sync failures, report queue size,
+and whether the sync is stale or verified. No visitor address is in it.
+
+It needs a separate 64-character hexadecimal key in `TFWP_DIAGNOSTICS_KEYS`,
+mapped to the exact HTTPS API address and the site identifier shown on that
+screen. Never reuse the client API key. Unsupported endpoints are left alone
+for a day. The kill switch stops it. Removing the key and revoking it in the
+portal ends it. The downloadable diagnostics file is a different thing and
+stays on this site.
+
 ## Updates
 
-The plugin is not on wordpress.org. It updates from the releases of the public
-GitHub repository, through WordPress's normal update machinery.
+The plugin is not on wordpress.org. Sites install and update from the releases
+of the public repository, [threatfeed-for-wp](https://github.com/Marzlio/threatfeed-for-wp),
+through WordPress's normal update machinery. This private tree is where the
+plugin is developed. It is not the update source, and promoting a build into
+the public repository is a separate step that is not part of an ordinary update.
 
 - **Checking.** Whenever WordPress checks for plugin updates (about twice a day,
   and when you open the Plugins or Updates screen), the plugin asks GitHub for

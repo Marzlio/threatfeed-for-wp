@@ -95,6 +95,7 @@ class TFWP_Firewall {
 				)
 			);
 			TFWP_Stats::record( $ip, $decision['source'], false );
+			TFWP_WP_Day::decision( $decision['source'], $decision['jail'], false );
 			return;
 		}
 
@@ -108,6 +109,7 @@ class TFWP_Firewall {
 		);
 
 		TFWP_Stats::record( $ip, $decision['source'], true );
+		TFWP_WP_Day::decision( $decision['source'], $decision['jail'], true );
 
 		self::block( $decision );
 	}

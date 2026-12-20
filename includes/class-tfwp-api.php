@@ -178,6 +178,26 @@ class TFWP_API {
 		return $results;
 	}
 
+	/** Send only typed observation data, even for rows queued by an older plugin. */
+	private static function observation_fields( array $item ) {
+		$input = isset( $item['evidence'] ) && is_array( $item['evidence'] ) ? $item['evidence'] : array();
+		$jail  = $input['jail'] ?? 'other';
+		$known = array( 'login_fail', 'xmlrpc_abuse', 'path_scan', 'user_enum', 'rest_abuse', 'rate_limit', 'manual' );
+		$safe  = array( 'jail' => in_array( $jail, $known, true ) ? $jail : 'other' );
+		foreach ( array( 'weight', 'threshold', 'window', 'strikes', 'days' ) as $field ) {
+			if ( isset( $input[ $field ] ) && is_int( $input[ $field ] ) && $input[ $field ] >= 0 ) {
+				$safe[ $field ] = $input[ $field ];
+			}
+		}
+		if ( in_array( $input['mode'] ?? null, array( 'monitor', 'enforce' ), true ) ) {
+			$safe['mode'] = $input['mode'];
+		}
+		// A free-text reason can contain a username, request path or a private admin note.
+		$out             = array_intersect_key( $item, array_flip( array( 'value', 'value_type', 'category', 'prefix_len' ) ) );
+		$out['evidence'] = $safe;
+		return $out;
+	}
+
 	/**
 	 * Submit observations. Batching is the caller's job.
 	 *
@@ -185,14 +205,17 @@ class TFWP_API {
 	 * @param string $batch_id Stable id for this batch. Sending it again makes the
 	 *                         server return its first answer instead of recording
 	 *                         the reports a second time.
+	 * @param callable $current      Last ownership check after request filters.
+	 * @param callable   $save_breaker Stage the breaker for the worker's guarded status write.
+	 * @param array|null $report_state Durable status read after acquiring the queue lock.
 	 * @return array|WP_Error
 	 */
-	public static function report( array $items, $batch_id = '' ) {
+	public static function report( array $items, $batch_id = '', $current = null, $save_breaker = null, $report_state = null ) {
 		if ( empty( $items ) ) {
 			return array();
 		}
-		if ( self::breaker_open( 'report' ) ) {
-			return self::breaker_error( 'report', 'Reporting is paused' );
+		if ( self::breaker_open( 'report', $report_state ) ) {
+			return self::breaker_error( 'report', 'Reporting is paused', $report_state );
 		}
 
 		$url = self::url( '/api/client/report' );
@@ -202,24 +225,23 @@ class TFWP_API {
 
 		$payload = array(
 			'source_host' => self::source_host(),
-			'reports'     => array_values( $items ),
+			'reports'     => array_map( array( __CLASS__, 'observation_fields' ), array_values( $items ) ),
 		);
 		if ( '' !== (string) $batch_id ) {
 			$payload['batch_id'] = (string) $batch_id;
 		}
 
-		$response = wp_remote_post(
-			$url,
-			array(
-				'headers'     => array_merge( self::headers(), array( 'Content-Type' => 'application/json' ) ),
-				'body'        => wp_json_encode( $payload ),
-				'timeout'     => (int) apply_filters( 'tfwp_report_timeout', 10 ),
-				'user-agent'  => self::user_agent(),
-				'redirection' => 0,
-			)
+		$args = array(
+			'headers'     => array_merge( self::headers(), array( 'Content-Type' => 'application/json' ) ),
+			'body'        => wp_json_encode( $payload ),
+			'timeout'     => (int) apply_filters( 'tfwp_report_timeout', 10 ),
+			'user-agent'  => self::user_agent(),
+			'redirection' => 0,
 		);
-
-		return self::decode( $response, 'report' );
+		if ( $current && ! $current() ) {
+			return new WP_Error( 'tfwp_lock_lost', 'Report ownership or settings changed before dispatch.' );
+		}
+		return self::decode( wp_remote_post( $url, $args ), 'report', $save_breaker, $report_state );
 	}
 
 	/**
@@ -377,9 +399,9 @@ class TFWP_API {
 	 *
 	 * @return array|WP_Error
 	 */
-	private static function decode( $response, $bucket ) {
+	private static function decode( $response, $bucket, $save_breaker = null, $report_state = null ) {
 		if ( is_wp_error( $response ) ) {
-			self::breaker_fail( $bucket, $response->get_error_message() );
+			self::breaker_fail( $bucket, $response->get_error_message(), $save_breaker, $report_state );
 			return $response;
 		}
 
@@ -387,17 +409,21 @@ class TFWP_API {
 		$body = (string) wp_remote_retrieve_body( $response );
 
 		if ( $code < 200 || $code >= 300 ) {
-			return self::http_error( $code, $response, $bucket, $body );
+			return self::http_error( $code, $response, $bucket, $body, 'tfwp_http_', $save_breaker, $report_state );
 		}
 
 		$decoded = json_decode( $body, true );
 		if ( ! is_array( $decoded ) ) {
 			$message = 'Threatfeed API returned a response that was not JSON.';
-			self::breaker_fail( $bucket, $message );
+			self::breaker_fail( $bucket, $message, $save_breaker, $report_state );
 			return new WP_Error( 'tfwp_bad_json', $message );
 		}
 
-		self::breaker_reset( $bucket );
+		if ( $save_breaker ) {
+			$save_breaker( array() );
+		} else {
+			self::breaker_reset( $bucket );
+		}
 		return $decoded;
 	}
 
@@ -414,7 +440,7 @@ class TFWP_API {
 	 * @param string $code_prefix
 	 * @return WP_Error
 	 */
-	private static function http_error( $code, $response, $bucket, $body = '', $code_prefix = 'tfwp_http_' ) {
+	private static function http_error( $code, $response, $bucket, $body = '', $code_prefix = 'tfwp_http_', $save_breaker = null, $report_state = null ) {
 		$detail      = self::detail_from_body( $body );
 		$retry_after = self::retry_after( $response );
 
@@ -439,9 +465,9 @@ class TFWP_API {
 
 		if ( 429 === $code || ( 503 === $code && $retry_after > 0 ) ) {
 			// Told to wait: wait exactly that long, and do not count it as a fault.
-			self::breaker_pause( $bucket, $retry_after > 0 ? $retry_after : self::DEFAULT_RETRY_AFTER, $message );
+			self::breaker_pause( $bucket, $retry_after > 0 ? $retry_after : self::DEFAULT_RETRY_AFTER, $message, $save_breaker, $report_state );
 		} else {
-			self::breaker_fail( $bucket, $message );
+			self::breaker_fail( $bucket, $message, $save_breaker, $report_state );
 		}
 
 		return new WP_Error(
@@ -553,16 +579,26 @@ class TFWP_API {
 		return 'tfwp_breaker_' . $bucket;
 	}
 
-	public static function breaker_open( $bucket ) {
-		$state = get_transient( self::breaker_key( $bucket ) );
-		if ( ! is_array( $state ) ) {
-			return false;
-		}
+	public static function breaker_open( $bucket, $report_state = null ) {
+		$state = self::breaker_state( $bucket, $report_state );
 		return ! empty( $state['open_until'] ) && $state['open_until'] > time();
 	}
 
-	public static function breaker_state( $bucket ) {
-		$state    = get_transient( self::breaker_key( $bucket ) );
+	public static function breaker_state( $bucket, $report_state = null ) {
+		// A report worker publishes breaker and status in the same guarded
+		// write. Honour a pre-upgrade transient until the first such outcome.
+		$report = $report_state ?? ( 'report' === $bucket && class_exists( 'TFWP_Reporter' ) ? TFWP_Reporter::state() : array() );
+		if ( isset( $report['report_breaker'] ) ) {
+			$state = $report['report_breaker'];
+			// An explicit Retry-After can outlast the ordinary failure history.
+			if ( ! is_array( $state ) || ( ( $state['open_until'] ?? 0 ) <= time() && ( $state['last_fail'] ?? 0 ) + self::BREAKER_MAX * 2 <= time() ) ) {
+				$state = array();
+			} else {
+				$state['last_error'] = $report['last_error'] ?? '';
+			}
+		} else {
+			$state = get_transient( self::breaker_key( $bucket ) );
+		}
 		$defaults = array(
 			'failures'   => 0,
 			'open_until' => 0,
@@ -581,10 +617,11 @@ class TFWP_API {
 	 *
 	 * @param string $bucket
 	 * @param string $what   Start of the sentence, e.g. "Feed requests are paused".
+	 * @param array|null $report_state Durable status when called by the queue worker.
 	 * @return WP_Error
 	 */
-	public static function breaker_error( $bucket, $what ) {
-		$state   = self::breaker_state( $bucket );
+	public static function breaker_error( $bucket, $what, $report_state = null ) {
+		$state   = self::breaker_state( $bucket, $report_state );
 		$wait    = max( 0, (int) $state['open_until'] - time() );
 		$message = sprintf( '%s for another %s.', $what, self::human_wait( max( 1, $wait ) ) );
 		if ( '' !== (string) $state['last_error'] ) {
@@ -593,8 +630,17 @@ class TFWP_API {
 		return new WP_Error( 'tfwp_breaker_open', $message, array( 'retry_after' => $wait ) );
 	}
 
-	private static function breaker_fail( $bucket, $message = '' ) {
-		$state    = self::breaker_state( $bucket );
+	private static function store_breaker( $bucket, $save_breaker, $state ) {
+		if ( $save_breaker ) {
+			$save_breaker( $state );
+		} else {
+			$ttl = max( self::BREAKER_MAX * 2, (int) $state['open_until'] - time() );
+			set_transient( self::breaker_key( $bucket ), $state, $ttl );
+		}
+	}
+
+	private static function breaker_fail( $bucket, $message = '', $save_breaker = null, $report_state = null ) {
+		$state    = self::breaker_state( $bucket, $report_state );
 		$failures = (int) $state['failures'] + 1;
 
 		$open_until = 0;
@@ -604,15 +650,15 @@ class TFWP_API {
 			$open_until = time() + $backoff;
 		}
 
-		set_transient(
-			self::breaker_key( $bucket ),
+		self::store_breaker(
+			$bucket,
+			$save_breaker,
 			array(
 				'failures'   => $failures,
 				'open_until' => $open_until,
 				'last_fail'  => time(),
 				'last_error' => substr( (string) $message, 0, 300 ),
-			),
-			self::BREAKER_MAX * 2
+			)
 		);
 	}
 
@@ -622,19 +668,19 @@ class TFWP_API {
 	 * A 429 is the server working as intended. Counting it toward the breaker
 	 * would turn a short throttle into a half-hour outage of our own making.
 	 */
-	private static function breaker_pause( $bucket, $seconds, $message = '' ) {
-		$state   = self::breaker_state( $bucket );
-		$seconds = max( 1, min( self::BREAKER_MAX, (int) $seconds ) );
+	private static function breaker_pause( $bucket, $seconds, $message = '', $save_breaker = null, $report_state = null ) {
+		$state   = self::breaker_state( $bucket, $report_state );
+		$seconds = max( 1, min( DAY_IN_SECONDS, (int) $seconds ) );
 
-		set_transient(
-			self::breaker_key( $bucket ),
+		self::store_breaker(
+			$bucket,
+			$save_breaker,
 			array(
 				'failures'   => (int) $state['failures'],
 				'open_until' => max( (int) $state['open_until'], time() + $seconds ),
 				'last_fail'  => time(),
 				'last_error' => substr( (string) $message, 0, 300 ),
-			),
-			self::BREAKER_MAX * 2
+			)
 		);
 	}
 

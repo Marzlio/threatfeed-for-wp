@@ -47,7 +47,7 @@ Two things stay true in monitor mode and surprise people:
   An empty ban list on a monitoring site is correct, not broken.
 - **Reporting still happens.** Detection is independent of enforcement, because a
   site that is only watching is still a useful sensor, and corroboration from
-  several sites is what promotes an address to the shared feed.
+  several sources can support review. Each receiver applies its own threshold.
 
 ## After the first day
 
@@ -70,3 +70,4 @@ Then decide what else to switch on. All of these are off until you choose them:
 | Login challenge | Settings → Login protection | [Login security](login-security.md) |
 | Weekly summary email | Settings → Summary email and history | [The firewall](firewall.md#what-was-blocked) |
 | Edge export | Settings → Edge export | [Edge export](edge-export.md) |
+| Health report | Status → Diagnostics, after a separate key is set | [Optional health report](operations.md#optional-health-report) |

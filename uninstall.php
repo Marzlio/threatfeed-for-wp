@@ -22,8 +22,9 @@ global $wpdb;
  */
 function tfwp_uninstall_site() {
 	global $wpdb;
+	delete_option( 'tfwp_wp_day_optin' );
 
-	foreach ( array( 'tfwp_sync', 'tfwp_sync_now', 'tfwp_heartbeat', 'tfwp_report_flush', 'tfwp_cleanup', 'tfwp_export_cron', 'tfwp_weekly_summary', 'tfwp_vuln_check' ) as $tfwp_hook ) {
+	foreach ( array( 'tfwp_diagnostic_poll', 'tfwp_sync', 'tfwp_sync_now', 'tfwp_heartbeat', 'tfwp_report_flush', 'tfwp_cleanup', 'tfwp_export_cron', 'tfwp_weekly_summary', 'tfwp_vuln_check' ) as $tfwp_hook ) {
 		// Every event on the hook, whatever arguments it was scheduled with.
 		wp_unschedule_hook( $tfwp_hook );
 	}
@@ -41,6 +42,7 @@ function tfwp_uninstall_site() {
 		'tfwp_block_days',
 		'tfwp_block_ips',
 		'tfwp_rate',
+		'tfwp_wp_day',
 	);
 
 	foreach ( $tfwp_tables as $tfwp_suffix ) {
@@ -48,7 +50,7 @@ function tfwp_uninstall_site() {
 		$wpdb->query( "DROP TABLE IF EXISTS {$tfwp_table}" ); // phpcs:ignore WordPress.DB
 	}
 
-	foreach ( array( 'tfwp_settings', 'tfwp_connection', 'tfwp_connection_secret', 'tfwp_db_version', 'tfwp_local_installation', 'tfwp_sync_state', 'tfwp_decision_log', 'tfwp_report_state', 'tfwp_cleanup_at', 'tfwp_report_pending_batch', 'tfwp_lock_sync', 'tfwp_lock_report', 'tfwp_lock_export', 'tfwp_sync_requested', 'tfwp_heartbeat_state', 'tfwp_blocks_state', 'tfwp_blocks_pending_batch', 'tfwp_lock_blocks', 'tfwp_summary_state', 'tfwp_2fa_in_use', 'tfwp_vuln_state', 'tfwp_rescue_state', 'tfwp_lock_rescue', 'tfwp_lock_vuln' ) as $tfwp_option ) {
+	foreach ( array( 'tfwp_diagnostic_state', 'tfwp_lock_diagnostics', 'tfwp_settings', 'tfwp_connection', 'tfwp_connection_secret', 'tfwp_db_version', 'tfwp_local_installation', 'tfwp_sync_state', 'tfwp_decision_log', 'tfwp_report_state', 'tfwp_cleanup_at', 'tfwp_report_pending_batch', 'tfwp_lock_sync', 'tfwp_lock_report', 'tfwp_lock_export', 'tfwp_sync_requested', 'tfwp_heartbeat_state', 'tfwp_blocks_state', 'tfwp_blocks_pending_batch', 'tfwp_lock_blocks', 'tfwp_summary_state', 'tfwp_2fa_in_use', 'tfwp_vuln_state', 'tfwp_rescue_state', 'tfwp_lock_rescue', 'tfwp_lock_vuln' ) as $tfwp_option ) {
 		delete_option( $tfwp_option );
 	}
 

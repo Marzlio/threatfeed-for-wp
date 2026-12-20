@@ -2,12 +2,14 @@
 
 ![The Activity tab: every decision with its address, reason and path](images/activity.png)
 
-**Threatfeed → Status** is seven tabs under one header that always shows the mode
+**Threatfeed → Status** is eight tabs under one header that always shows the mode
 (Enforcing, Monitor mode or Switched off):
 
 - **Overview.** Whether the site is protected, anything that needs fixing, the
   block totals and 30-day chart, the most persistent addresses, and six
-  at-a-glance answers that link to the detail.
+  at-a-glance answers that link to the detail. Blocklist, reporting and the
+  Threatfeed server are three of those answers, and each one is the same state
+  the Diagnostics tab shows for that channel.
 - **Firewall.** Mode and blocklist state, the country rule, rate limit and
   allowlist as they stand, *Update blocklist now*, an address tester that
   answers "would this visitor be blocked, and why", a manual block, and the
@@ -16,13 +18,19 @@
   activity for the last 24 hours.
 - **Vulnerabilities.** Findings with severity and the version that fixes each.
 - **Activity.** The decision log, with a filter, a search and paging.
-- **Diagnostics.** Sync timings, the report queue, the heartbeat, plugin
-  updates and edge export. *Sync now* starts the sync in the background and
-  returns at once (reload to see the result); *Accept smaller feed* appears when
-  a sync was refused for being less than half the stored size; *Export (dry
+- **Diagnostics.** Five separate channels at the top: protection mode, blocklist
+  sync, attacker reporting, the heartbeat, and the optional health report.
+  One being off or failing does not stop the others. Below that, *Sync now*
+  starts the sync in the background and returns at once (reload to see the
+  result); *Accept smaller feed* appears when a sync was refused for being less
+  than half the stored size. The heartbeat card says when the last check-in
+  reached the server. *Share a health report* shows the exact JSON and sends
+  it only after approval; see
+  [Optional health report](operations.md#optional-health-report). *Export (dry
   run)* gives counts and a preview, writing nothing. *Download diagnostics*
   saves a text file of counts, settings and timings to send to support; see
-  [Diagnostics file](operations.md#diagnostics-file).
+  [Diagnostics file](operations.md#diagnostics-file). *Check for an update*
+  asks GitHub and installs nothing.
 - **Documentation.** These guides, read from the plugin's own folder. They
   match the installed version and nothing is fetched from outside the site.
 - **About.** What the plugin does, who makes it, the versions of the plugin,

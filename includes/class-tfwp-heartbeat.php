@@ -13,6 +13,12 @@
  * users or content is in it: no addresses, no usernames, no URLs beyond the
  * site's own hostname, which reports already carry.
  *
+ * On Linux, when `/proc/uptime` can be read, two more fields go in: how many
+ * whole seconds the host has been up, and the scope `host`. That number is the
+ * machine's uptime, not how long this PHP request has been running. If the
+ * file cannot be read, the value is out of range, or the two fields would push
+ * the status past 40 keys or 4096 bytes, neither field is sent.
+ *
  * It is the least important call the plugin makes, and behaves like it: one
  * short request, off the request path, never retried, and silent on a server
  * that does not have the endpoint yet.
@@ -32,6 +38,15 @@ class TFWP_Heartbeat {
 	const UNSUPPORTED_KEY = 'tfwp_heartbeat_unsupported';
 
 	const STATE_OPTION = 'tfwp_heartbeat_state';
+
+	/** The server keeps this many status fields and drops the rest without notice. */
+	const STATUS_MAX_KEYS = 40;
+
+	/** The server replaces a status map whose JSON is larger than this. */
+	const STATUS_MAX_BYTES = 4096;
+
+	/** Largest uptime, in seconds, that fits a signed 32-bit integer. */
+	const UPTIME_MAX_SECONDS = 2147483647;
 
 	public static function boot() {
 		add_action( self::HOOK, array( __CLASS__, 'send' ) );
@@ -141,10 +156,11 @@ class TFWP_Heartbeat {
 				'reports_queued_7d' => 0,
 			);
 
-		return array(
+		$status = array(
 			'jail_strikes_7d'     => (int) $jails['jail_strikes_7d'],
 			'jail_bans_7d'        => (int) $jails['jail_bans_7d'],
-			'reports_queued_7d'   => (int) $jails['reports_queued_7d'],
+			// Null when that table cannot be read. A measured empty queue stays 0.
+			'reports_queued_7d'   => $jails['reports_queued_7d'],
 			'mode'                => TFWP_Settings::mode(),
 			'min_confidence'      => TFWP_Settings::min_confidence(),
 			'blocklist_rows'      => (int) $sync['rows'],
@@ -155,6 +171,7 @@ class TFWP_Heartbeat {
 			'sync_verified'       => (bool) $sync['verified'],
 			'sync_last_error'     => substr( (string) $sync['last_error'], 0, 200 ),
 			'report_enabled'      => TFWP_Reporter::is_enabled(),
+			// Null when the queue cannot be read. Callers must not turn that into 0.
 			'report_queue'        => TFWP_Reporter::queue_size(),
 			'report_last_success' => (int) $report['last_success'],
 			'report_last_error'   => substr( (string) $report['last_error'], 0, 200 ),
@@ -179,6 +196,101 @@ class TFWP_Heartbeat {
 			// the site's cron is not doing it.
 			'cron_rescued'        => class_exists( 'TFWP_Cron' ) && TFWP_Cron::recently_rescued(),
 		);
+
+		return self::fit_uptime( $status, self::host_uptime() );
+	}
+
+	/**
+	 * Host uptime from a readable Linux `/proc/uptime`.
+	 *
+	 * The first field is seconds since the machine booted. An unreadable file,
+	 * a warning, or a value outside 0..2147483647 yields an empty array, and
+	 * the caller then sends neither uptime field.
+	 *
+	 * @return array Empty, or uptime_seconds and uptime_scope.
+	 */
+	public static function host_uptime() {
+		return self::host_uptime_from( self::read_proc_uptime() );
+	}
+
+	/**
+	 * Parse the first field of `/proc/uptime`.
+	 *
+	 * @param mixed $raw File contents, or anything else when the read failed.
+	 * @return array Empty, or uptime_seconds and uptime_scope.
+	 */
+	public static function host_uptime_from( $raw ) {
+		if ( ! is_string( $raw ) || '' === $raw ) {
+			return array();
+		}
+		if ( ! preg_match( '/\A([0-9]{1,10})(?:\.[0-9]+)?(?:\s|\z)/', $raw, $match ) ) {
+			return array();
+		}
+		$digits = $match[1];
+		if ( 10 === strlen( $digits ) && strcmp( $digits, (string) self::UPTIME_MAX_SECONDS ) > 0 ) {
+			return array();
+		}
+		return array(
+			'uptime_seconds' => (int) $digits,
+			'uptime_scope'   => 'host',
+		);
+	}
+
+	/**
+	 * Add host uptime when both fields are valid and the map still fits.
+	 *
+	 * @param array $status Flat status map, without uptime.
+	 * @param array $uptime Parsed uptime, or empty.
+	 * @return array
+	 */
+	public static function fit_uptime( array $status, array $uptime ) {
+		if ( ! isset( $uptime['uptime_seconds'], $uptime['uptime_scope'] ) || 'host' !== $uptime['uptime_scope'] ) {
+			return $status;
+		}
+		$seconds = $uptime['uptime_seconds'];
+		if ( ! is_int( $seconds ) || $seconds < 0 || $seconds > self::UPTIME_MAX_SECONDS ) {
+			return $status;
+		}
+		if ( count( $status ) + 2 > self::STATUS_MAX_KEYS ) {
+			return $status;
+		}
+
+		$with                   = $status;
+		$with['uptime_seconds'] = $seconds;
+		$with['uptime_scope']   = 'host';
+		$encoded                = wp_json_encode( $with );
+		if ( ! is_string( $encoded ) || strlen( $encoded ) > self::STATUS_MAX_BYTES ) {
+			return $status;
+		}
+		return $with;
+	}
+
+	/**
+	 * Read at most 64 bytes of `/proc/uptime` without a warning.
+	 *
+	 * `is_readable()` and `file_get_contents()` warn when open_basedir hides
+	 * the path, and the file is absent on Windows. Either case is no uptime.
+	 *
+	 * @return string
+	 */
+	private static function read_proc_uptime() {
+		$path = '/proc/uptime';
+		// phpcs:ignore WordPress.PHP.DevelopmentFunctions.error_log_set_error_handler -- a missing or restricted procfs must not warn on the heartbeat.
+		set_error_handler(
+			static function () {
+				return true;
+			}
+		);
+		try {
+			if ( ! is_readable( $path ) ) {
+				return '';
+			}
+			// phpcs:ignore WordPress.WP.AlternativeFunctions.file_get_contents_file_get_contents -- /proc/uptime is not a WordPress filesystem path.
+			$raw = file_get_contents( $path, false, null, 0, 64 );
+		} finally {
+			restore_error_handler();
+		}
+		return is_string( $raw ) ? $raw : '';
 	}
 
 	/**

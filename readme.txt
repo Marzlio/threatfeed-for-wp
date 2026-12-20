@@ -3,18 +3,18 @@ Tags: security, firewall, blocklist, two-factor, login security
 Requires at least: 5.8
 Tested up to: 7.1
 Requires PHP: 7.4
-Stable tag: 0.2.11
+Stable tag: 0.3.0
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
-A firewall that enforces your Threatfeed blocklist and reports attackers, so a detection on one site protects the rest.
+Monitor or enforce your Threatfeed blocklist and report local attack observations for review.
 
 == Description ==
 
 Threatfeed WP connects a WordPress site to a Threatfeed server that you run. It has two halves, which are useful independently.
 
 * **Enforcement.** A synced blocklist of high-confidence addresses is checked on every request, with a cached live lookup for logins, XML-RPC calls and REST writes.
-* **Detection.** Six jails watch for failed logins, XML-RPC abuse, probe scanning, username enumeration, REST authentication abuse and request floods. A jail that passes its threshold bans the address on this site and reports it to your Threatfeed server.
+* **Detection.** Six jails watch for failed logins, XML-RPC abuse, probe scanning, username enumeration, REST authentication abuse and request floods. Five detectors can report threshold crossings even in monitor mode. The optional request-rate detector stays local. Automatic bans require enforcement.
 
 Around those two:
 
@@ -24,7 +24,7 @@ Around those two:
 * An optional country rule, for the login paths or the whole site: turn chosen countries away, or let only chosen countries in.
 * An optional export of the blocklist to nginx or Cloudflare.
 
-The plugin starts in monitor mode, where it records what it would have blocked and blocks nothing. Signed-in administrators and the allowlist are never blocked.
+The plugin starts in monitor mode, where it records what automatic protection would have blocked. Explicit local manual bans still apply. Signed-in administrators and the allowlist are never blocked.
 
 A Threatfeed server and a client API key are required. The plugin does nothing useful without them.
 
@@ -66,6 +66,8 @@ Not yet. The admin screens are in English.
 
 == External services ==
 
+Daily UTC totals are a separate opt-in. They stay off by default and are a restricted private preview for provisioned sites only. They do not activate community reporting. See docs/daily-reporting.md.
+
 This plugin sends data to services outside the site. The full list, with what is sent and the setting that controls each item, is in the "What it stores and what it sends" guide.
 
 = Your Threatfeed server =
@@ -74,8 +76,9 @@ The server whose address you enter under Connection or in `TFWP_API_URL`, which 
 
 * Blocklist download, on the sync schedule: the site's client key.
 * Live lookup, for a login, XML-RPC call or REST write from an unknown address: that visitor's IP address.
-* Attacker reports, when a jail bans an address or you block one by hand: the IP address, the kind of attack and a short reason.
-* Block counts and heartbeat, every fifteen minutes: listed addresses that were turned away with their request counts, the plugin version, mode, counters and the site's hostname.
+* Attacker reports include the site identifier, address or prefix, category and structured detector evidence. They can be sent in monitor mode. Manual bans stay local.
+* Block counts and heartbeat, every fifteen minutes: listed address matches (including monitor mode) with their request counts, the plugin version, mode, counters and the site's hostname. On a readable Linux host the heartbeat also includes whole seconds of host uptime and the scope host. Both fields are omitted when that cannot be read. For compatibility the plugin targets at most 40 status fields and 4096 bytes of the status map. No visitor, user or page content is included.
+* Optional health report, only after an administrator approves the displayed JSON: site identifier, plugin kind, blocklist size, sync counters and queue size. It needs a separate diagnostics key. Polling starts off.
 * Vulnerability check, daily: the names and versions of WordPress and of the installed plugins and themes that come from wordpress.org.
 
 Terms and privacy are those of whoever operates that server.
@@ -92,7 +95,40 @@ Only if you switch on the login challenge. The visitor's browser loads the Turns
 
 Only if you configure the Cloudflare edge export. The blocklist addresses are sent to an IP list in your own Cloudflare account, using the API token you set in `wp-config.php`.
 
+== Optional diagnostic sharing ==
+
+Obtain a separate 64-character hexadecimal diagnostics key for each site from the portal.
+In wp-config.php before WordPress loads, map the exact HTTPS API base URL and site identifier shown on Diagnostics.
+Use a protected environment variable for each key. Never reuse the client API key.
+
+`define( 'TFWP_DIAGNOSTICS_KEYS', array( 'https://api.example.org' => array( 'example.org' => getenv( 'SITE_DIAGNOSTICS_KEY' ) ) ) );`
+
+For subdirectory networks use the displayed identifier including its path. Use a distinct variable for every site.
+Diagnostics offers one-time sending and optional hourly requests. Polling shares the instance and kind.
+Each upload requires a local administrator to approve the displayed JSON. If values change, review again.
+The last 20 activity entries contain only UTC time, action and status. Clear them on Diagnostics.
+Stop polling to discard pending requests. Remove the key and revoke it in the portal to end enrollment.
+Unsupported endpoints back off for a day. Existing heartbeat, protection and local downloads remain independent.
+
 == Changelog ==
+
+= 0.3.0 =
+Daily UTC totals are a separate opt-in for provisioned sites. They stay off until an administrator enables them, and they do not activate community reporting.
+
+Optional site-bound health reports, with a preview, manual submission, local approval and hourly polling that stays off until you turn it on. Local history stays bounded. The status screen separates feed sync, reporting, heartbeat and optional diagnostics. Free-text reasons and request details stay on this site.
+
+Report retries keep their original batch and need a matching receipt. A failed database read no longer clears a pending report. The plugin saves the matching receipt before it updates the queue, so an interrupted update can finish locally without sending the batch again. When the server asks the site to wait, delays of up to 24 hours are honored. If the report queue cannot be read, status and heartbeat say it is unavailable instead of showing zero.
+
+Queued reports with no saved payload need review before upgrading. Wait for pending batches to close before any downgrade. Protection settings stay as they are.
+
+= 0.3.0-rc.3 =
+Overlapping report jobs preserve pending requests and confirmed receipts. Server retry delays of up to 24 hours are honored. Protection settings stay unchanged.
+
+= 0.3.0-rc.2 =
+Report retries retain their original batch and require a matching receipt. Queued reports with no saved payload need review before upgrading. Free-text reasons and request details stay local. The status screen separates feed sync, reporting, heartbeat and optional diagnostics. On Linux, the heartbeat may include the host's uptime in whole seconds and the scope host. Both fields are left out when that cannot be read. Protection settings are unchanged.
+
+= 0.3.0-rc.1 =
+Optional site-bound diagnostic sharing with exact preview and local approval. Polling starts disabled. Existing settings are preserved.
 
 = 0.2.11 =
 Optional site-labelled diagnostics with local support ID, heartbeat history, import performance, range counts and health summaries. The standard download omits the domain and support ID.
@@ -148,6 +184,18 @@ Download diagnostics now includes up to 32 recent feed checks and 32 report batc
 The full notes for every version are in CHANGELOG.md and under Threatfeed → Status → Documentation → Changelog.
 
 == Upgrade Notice ==
+
+= 0.3.0 =
+Check pending reports before upgrading. Older batches without a saved request still require review. If the report queue cannot be read, it is shown as unavailable rather than zero. Wait for pending batches to close before any downgrade. Protection settings stay unchanged. Daily UTC totals stay off unless this site was provisioned and an administrator enables them.
+
+= 0.3.0-rc.3 =
+Check pending reports before upgrading. Older batches without a saved request still require review. Wait for pending batches to close before any downgrade.
+
+= 0.3.0-rc.2 =
+Report retries retain their original batch and require a matching receipt. Queued reports with no saved payload need review before upgrading. Free-text reasons and request details stay local. The status screen separates feed sync, reporting, heartbeat and optional diagnostics. On Linux, the heartbeat may include the host's uptime in whole seconds and the scope host. Both fields are left out when that cannot be read. Protection settings are unchanged.
+
+= 0.3.0-rc.1 =
+Optional site-bound diagnostic sharing with exact preview and local approval. Polling starts disabled. Existing settings are preserved.
 
 = 0.2.11 =
 Optional site-labelled diagnostics with local support ID, heartbeat history, import performance, range counts and health summaries. The standard download omits the domain and support ID.

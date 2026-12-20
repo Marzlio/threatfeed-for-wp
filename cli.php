@@ -369,7 +369,8 @@ class TFWP_CLI {
 		$kill      = TFWP_Failsafe::disabled_reason();
 		$heartbeat = TFWP_Heartbeat::state();
 
-		$rows = array(
+		$queue = TFWP_Reporter::queue_size();
+		$rows  = array(
 			$this->row( 'mode', TFWP_Settings::mode() ),
 			$this->row( 'kill_switch', ( '' === $kill ) ? 'not active' : $kill . ' (' . TFWP_Failsafe::disable_file() . ')' ),
 			$this->row( 'api_configured', TFWP_Settings::configured() ? 'yes' : 'no: ' . TFWP_Settings::configuration_problem() ),
@@ -389,7 +390,7 @@ class TFWP_CLI {
 			$this->row( 'bans_stored', number_format_i18n( (int) $counts['bans_stored'] ) ),
 			$this->row( 'jail_hits_24h', number_format_i18n( (int) $counts['events_24h'] ) ),
 			$this->row( 'report_enabled', TFWP_Reporter::is_enabled() ? 'yes' : 'no' ),
-			$this->row( 'report_queue', number_format_i18n( TFWP_Reporter::queue_size() ) ),
+			$this->row( 'report_queue', is_int( $queue ) ? number_format_i18n( $queue ) : 'unavailable' ),
 			$this->row( 'heartbeat_last_sent', $this->when( (int) $heartbeat['last_success'] ) ),
 			$this->row( 'heartbeat_last_message', ( '' === $heartbeat['last_message'] ) ? '-' : $heartbeat['last_message'] ),
 			$this->row( 'report_last_run', $this->when( (int) $report['last_run'] ) ),
@@ -884,14 +885,15 @@ class TFWP_CLI {
 		$limit  = (int) \WP_CLI\Utils\get_flag_value( $assoc_args, 'limit', TFWP_Reporter::MAX_BATCH );
 		$result = TFWP_Reporter::flush( $limit );
 
-		$summary = sprintf(
-			'%d sent, %d rejected upstream, %d skipped, %d failed, %d dropped. %d still queued.',
+		$remaining = TFWP_Reporter::queue_size();
+		$summary   = sprintf(
+			'%d sent, %d rejected upstream, %d skipped, %d failed, %d dropped. %s still queued.',
 			(int) $result['sent'],
 			(int) $result['rejected'],
 			(int) $result['skipped'],
 			(int) $result['failed'],
 			(int) $result['dropped'],
-			TFWP_Reporter::queue_size()
+			is_int( $remaining ) ? (string) $remaining : 'unavailable'
 		);
 
 		if ( (int) $result['failed'] > 0 ) {

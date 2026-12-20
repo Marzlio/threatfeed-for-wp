@@ -73,6 +73,10 @@ long, and the error that caused it. It clears itself, and **Sync now** or
 `wp tfwp sync` tries straight away regardless. Every API failure fails *open*:
 an unreachable Threatfeed never blocks a visitor.
 
+A report retry checks the saved pause after taking the queue lock. If it cannot
+read the saved status, it leaves the pending request in place. Check database
+availability before retrying. The pending request keeps its original ID.
+
 What the common errors mean:
 
 - *"rejected the API key (HTTP 401)"*: the key is wrong. Paste it again under
@@ -82,8 +86,8 @@ What the common errors mean:
   again.
 - *"refused this key (HTTP 403)"*: the key is inactive, or the client is not
   allowed the `bad_ip_list` feed. Fix it in the Threatfeed admin portal.
-- *"rate limiting this site (HTTP 429)"*: the plugin waits as long as the server
-  asked and tries again. Several sites sharing one key, or one site behind
+- *"rate limiting this site (HTTP 429)"*: the plugin honors the requested
+  retry delay up to 24 hours. Several sites sharing one key, or one site behind
   several outgoing addresses, can also hit the server's session limit; give each
   site its own key.
 - *"answered with a redirect"*: the server address is not the final address.
@@ -128,8 +132,99 @@ Check that reporting is enabled and the credentials are set
 Reports are kept through an outage, a throttle or a rejected key, and sent once
 the cause is fixed. A report is removed only when the server acknowledges it, or
 when the server refuses it as invalid five times, or when it has waited a week.
-A batch that was sent without an answer coming back is sent again unchanged,
-with the same batch id, so the server counts it once.
+If the reply is lost or the worker changes during a request, more than one
+HTTP request can carry the same batch ID and payload. Within the receipt
+window the server uses that ID to return the original result. A second
+transport attempt does not mean a second local penalty or a second server
+record. Once HTTP or mail has been handed to WordPress, the plugin cannot
+recall it.
+
+If the plugin cannot read the queue or pending report batch, check the
+WordPress database connection, options table and report queue table. The
+plugin keeps the pending batch ID on a failed read. If it cannot confirm
+removal of a completed batch, it withholds the success notice and alert.
+After the database recovers, let the next scheduled flush retry.
+
+The plugin saves a definitive refusal (HTTP 400, 413 or 422) before it
+updates the queue. A local retry uses that saved result without sending the
+batch again. Each refusal counts once against an unchanged observation.
+Older snapshots without an attempt count receive no new penalty. A newer
+observation keeps the row's previous count and can leave in its own batch.
+If two flushes overlap, the database checks which worker owns the queue
+when applying each update. The same check protects the pending request,
+status and report pause. If a flush cannot verify ownership or the saved
+settings, retry from a fresh request. If the error persists, check the
+options cache, the database connection and the clocks on both servers.
+A configuration constant changed in a file only takes effect in a new
+PHP request. Let existing requests finish before changing such credentials.
+
+A failed queue read appears in report status. An empty manual selection
+cannot confirm recovery for a scheduled flush. When a local hold clears
+after a key change, the plugin clears the hold without recording a new
+successful submission. A failed status write can leave the earlier status
+visible even after the queue changed. Check the queue before retrying.
+
+If the credentials change while a saved refusal still needs a local update,
+the plugin holds the affected observations for reconciliation. Once the old
+observations have changed or their attempts have been recorded, the old
+refusal can close without sending an alert to the new recipient.
+
+If the server acknowledged a batch but the local update was incomplete,
+let the next flush finish that update. Once a valid receipt is saved, this
+step sends nothing. The following flush can send newer observations.
+Manual reports still get a sent marker when a scheduled flush finishes them.
+Even an identical observation in the same second gets a fresh local ID.
+After a key change, a saved receipt can close locally once the plugin verifies
+that no unchanged rows still need processing. It skips the old batch alert.
+An unconfirmed request still requires the original destination and credentials.
+
+If a saved snapshot predates observation IDs, an identical queued row may
+represent another observation. The plugin leaves that row in place for
+reconciliation. The same applies after a key change if the original rows
+still await a local update.
+
+If the receipt window expired, the saved receipt cannot be verified, or the
+saved payload is missing, pause manual retries. Missing payloads can occur
+after upgrading from 0.2.11 or 0.3.0-rc.1 with a
+send still awaiting a reply. Those versions saved the batch ID and row IDs
+without the original payload.
+
+Back up the database and ask the Threatfeed operator to check the receipt
+for that batch before resending or discarding anything. Do not delete the
+pending option to force a new ID. Resolve this promptly. The retry window
+is 48 hours from the first attempt and normal queue cleanup still applies.
+
+## The server does not show this site as healthy
+
+The plugin checks in every fifteen minutes through WP-Cron. On a site with few
+visitors that may not run; add `wp tfwp heartbeat` to a real cron entry. The
+kill switch stops the heartbeat, and so does a server that predates it
+(`wp tfwp heartbeat` says which).
+
+Host uptime is optional. A Windows site, a host that hides `/proc/uptime`, or a
+value the plugin will not send, still checks in. The absence of
+`uptime_seconds` is not a failed heartbeat. `wp tfwp heartbeat --show` prints
+the body that would be sent, including those two fields only when both are
+present.
+
+## Health-report sharing says unavailable
+
+The heartbeat and the downloadable diagnostics file keep working. Sharing needs
+its own key: `TFWP_DIAGNOSTICS_KEYS` in `wp-config.php`, an HTTPS API address,
+and the site identifier exactly as Diagnostics shows it. The client API key is
+not accepted in that map. Polling starts off. A server without the endpoint is
+left alone for a day after one try. Stop polling to discard a pending request.
+See [Optional health report](operations.md#optional-health-report).
+
+## Plugin updates do not appear
+
+Updates come from the public GitHub Releases, not from this site's database and
+not from wordpress.org. Threatfeed → Status → Diagnostics → *Check for an
+update* skips the 12-hour cache and does not install anything. If GitHub cannot
+be reached, the last known release stays on screen.
+`define( 'TFWP_DISABLE_UPDATES', true );` stops the check. A site whose WP-Cron
+never runs does not install automatic updates until an administrator does.
+See [Updates](operations.md#updates).
 
 ## An attacker I banned is not blocked on my other sites
 
@@ -139,10 +234,3 @@ it is on the list this plugin pulls, and each site blocks it after its next
 sync. An address that only another kind of sensor reported (a honeypot, for
 example) may be below the confidence floor in the settings; lower the floor to
 include those.
-
-## The server does not show this site as healthy
-
-The plugin checks in every fifteen minutes through WP-Cron. On a site with few
-visitors that may not run; add `wp tfwp heartbeat` to a real cron entry. The
-kill switch stops the heartbeat, and so does a server that predates it
-(`wp tfwp heartbeat` says which).

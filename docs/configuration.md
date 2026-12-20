@@ -22,8 +22,9 @@ for how they are protected there. A constant always overrides the screen.
 | `TFWP_API_URL` | yes, here or on the settings screen | string | Base URL of the Threatfeed API, no trailing slash. Must start with `https://`. Nothing works without it. |
 | `TFWP_ALLOW_HTTP_API` | no | truthy | Allows a plain `http://` API URL. Only for a private link, such as a Threatfeed container on the same Docker network: over http the API key and the blocklist travel unencrypted. |
 | `TFWP_API_KEY` | yes, here or on the settings screen | string | Client API key, one per site. Defined here it is never stored in the database. |
+| `TFWP_DIAGNOSTICS_KEYS` | no | array | Optional health-report keys. Map the exact HTTPS API base URL to each site identifier and a separate 64-character hexadecimal key. Never the client API key. Polling stays off until an administrator enables it. See [Optional health report](operations.md#optional-health-report). |
 | `TFWP_MODE` | no | `'monitor'` or `'enforce'` | Pins the mode and overrides the admin setting. Anything else is read as `monitor`. Lets you drop a site back to monitoring by editing one file, with no database access. |
-| `TFWP_DISABLE` | no | truthy | Kill switch. Halts enforcement, jail recording, reporting and syncing. |
+| `TFWP_DISABLE` | no | truthy | Kill switch. Halts enforcement, jail recording, reporting, syncing, the heartbeat and optional health-report sharing. |
 | `TFWP_DISABLE_UPDATES` | no | truthy | Stops the plugin checking GitHub Releases for updates. |
 | `TFWP_TRUSTED_PROXIES` | no | comma-separated string or array of addresses/CIDRs | Peers permitted to declare the client address. Empty means the socket peer *is* the client. |
 | `TFWP_CLIENT_IP_HEADER` | no | header name | The forwarded header to read, consulted only when the peer is a trusted proxy. `-` and case are normalised, so `CF-Connecting-IP` and `HTTP_CF_CONNECTING_IP` both work. |

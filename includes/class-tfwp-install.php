@@ -271,7 +271,7 @@ class TFWP_Install {
 		global $wpdb;
 
 		$tables = (array) $tables;
-		foreach ( array_merge( array_values( self::TABLES ), array( 'tfwp_blocklist_old' ) ) as $suffix ) {
+		foreach ( array_merge( array_values( self::TABLES ), array( 'tfwp_blocklist_old', 'tfwp_wp_day' ) ) as $suffix ) {
 			$tables[] = $wpdb->prefix . $suffix;
 		}
 		return $tables;
@@ -508,7 +508,12 @@ class TFWP_Install {
 			return false;
 		}
 
-		$found = $wpdb->get_var( $wpdb->prepare( 'SHOW TABLES LIKE %s', $table ) ); // phpcs:ignore WordPress.DB.DirectDatabaseQuery
+		$suppress = $wpdb->suppress_errors( true );
+		try {
+			$found = $wpdb->get_var( $wpdb->prepare( 'SHOW TABLES LIKE %s', $wpdb->esc_like( $table ) ) ); // phpcs:ignore WordPress.DB.DirectDatabaseQuery
+		} finally {
+			$wpdb->suppress_errors( $suppress );
+		}
 
 		return $table === $found;
 	}
@@ -558,6 +563,7 @@ class TFWP_Install {
 	}
 
 	public static function clear_events() {
+		wp_clear_scheduled_hook( 'tfwp_diagnostic_poll' );
 		foreach ( array_keys( self::EVENTS ) as $hook ) {
 			// wp_clear_scheduled_hook() only removes events whose arguments match
 			// the ones given, and the reporter's one-minute priority flush is

@@ -273,6 +273,8 @@ abstract class TFWP_Jail {
 			);
 		}
 
+		TFWP_WP_Day::trip( $evidence['jail'] );
+
 		// Reporting is deliberately independent of enforcement. A site in monitor
 		// mode is still a useful sensor, and corroboration from several sites is
 		// what promotes an address to the shared feed.

@@ -45,6 +45,7 @@ jobs:
             --exclude='.devtest' \
             --exclude='scripts' \
             --exclude='tests' \
+            --exclude='unshipped' \
             --exclude='phpcs.xml.dist' \
             -cf - . | tar -C "$STAGE/threatfeed-wp" -xf -
           mkdir -p dist

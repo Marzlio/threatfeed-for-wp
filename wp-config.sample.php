@@ -16,6 +16,15 @@
 define( 'TFWP_API_URL', 'https://threatfeed.example.com' ); // no trailing slash
 define( 'TFWP_API_KEY', 'your-client-api-key' );             // never a staff token
 
+// Optional health-report sharing. A separate 64-character hex key per site,
+// never the client API key. The outer key is the exact HTTPS API base URL.
+// Polling stays off until an administrator enables it on Diagnostics.
+// define( 'TFWP_DIAGNOSTICS_KEYS', array(
+//     'https://threatfeed.example.com' => array(
+//         'example.org' => 'your-64-hex-diagnostics-key',
+//     ),
+// ) );
+
 // TFWP_API_URL must be https. Plain http is refused, because the key and the
 // blocklist would travel unencrypted. Only for a private link (a Threatfeed
 // container on the same Docker network):
@@ -23,7 +32,7 @@ define( 'TFWP_API_KEY', 'your-client-api-key' );             // never a staff to
 
 // --- Mode / kill switch ---
 // define( 'TFWP_MODE', 'monitor' );   // or 'enforce'; overrides the admin setting
-// define( 'TFWP_DISABLE', true );     // halt enforcement, jails, reporting and sync
+// define( 'TFWP_DISABLE', true );     // halt enforcement, jails, reporting, sync, heartbeat and health-report sharing
 // define( 'TFWP_DISABLE_UPDATES', true ); // stop checking GitHub Releases for plugin updates
 
 // --- Trusted proxies (only when the site sits behind a CDN/load balancer) ---

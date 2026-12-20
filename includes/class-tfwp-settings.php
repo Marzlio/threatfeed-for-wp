@@ -90,6 +90,38 @@ class TFWP_Settings {
 	}
 
 	/**
+	 * Fingerprints of the options used to build this request. The report
+	 * worker checks them against the database in the write itself. Verify
+	 * both PHP caches as well, since they may predate the option cache.
+	 *
+	 * @return array|null Option name to digest (null for absent), or null on drift.
+	 */
+	public static function report_option_hashes() {
+		$stored = get_option( self::OPTION, null );
+		if ( ( null !== $stored && ! is_array( $stored ) )
+			|| self::all() !== array_merge( self::DEFAULTS, $stored ?? array() ) ) {
+			return null;
+		}
+		$hashes = array( self::OPTION => null === $stored ? null : hash( 'sha256', maybe_serialize( $stored ) ) );
+		if ( ! defined( 'WP_HOME' ) || ! WP_HOME ) {
+			$hashes['home'] = hash( 'sha256', (string) get_option( 'home' ) );
+		}
+		if ( 'settings' === self::api_url_source() || 'settings' === self::api_key_source() ) {
+			$sealed = get_option( TFWP_Connection::OPTION, '' );
+			$opened = is_string( $sealed ) ? TFWP_Connection::open( $sealed ) : null;
+			$cached = TFWP_Connection::get();
+			if ( ! $opened || $cached['key'] !== $opened['key'] || $cached['url'] !== $opened['url'] ) {
+				return null;
+			}
+			$hashes[ TFWP_Connection::OPTION ] = hash( 'sha256', $sealed );
+			if ( 'database' === TFWP_Connection::protected_by() ) {
+				$hashes[ TFWP_Connection::SECRET_OPTION ] = hash( 'sha256', (string) get_option( TFWP_Connection::SECRET_OPTION, '' ) );
+			}
+		}
+		return $hashes;
+	}
+
+	/**
 	 * Base URL of the Threatfeed API, without a trailing slash.
 	 */
 	public static function api_url() {

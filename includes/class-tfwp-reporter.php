@@ -11,6 +11,15 @@
  * The queue's UNIQUE KEY on (ip_text, category) is what deduplicates: an address
  * that trips the same jail repeatedly before the next flush updates one row
  * rather than adding hundreds, so a sustained attack costs one report.
+ *
+ * A flush that was sent and not acknowledged is retried with the same batch id
+ * and the same payload. The queue row may have been rewritten in the meantime;
+ * that rewrite is a new observation and stays queued. The retry posts the
+ * payload that was actually sent, because the server may already have stored it.
+ *
+ * Enforcement is local policy. The site's mode, a ban length and a manual ban
+ * are not observations another site can corroborate, so they are not submitted
+ * as evidence.
  */
 
 if ( ! defined( 'ABSPATH' ) ) {
@@ -57,8 +66,11 @@ class TFWP_Reporter {
 
 	const STATE_OPTION = 'tfwp_report_state';
 
-	/** The batch last sent without an acknowledgement, so it can be resent as-is. */
+	/** The outstanding request, including a confirmed receipt until local retirement completes. */
 	const PENDING_BATCH_OPTION = 'tfwp_report_pending_batch';
+
+	/** Local only. The atomic evidence comparison includes this per-write ID. */
+	private const GENERATION_KEY = '_tfwp_generation';
 
 	/** A flush is one HTTP call with a ten second timeout; this is generous. */
 	const FLUSH_LOCK_TTL = 120;
@@ -66,8 +78,21 @@ class TFWP_Reporter {
 	/** The categories the report API validates against. */
 	const CATEGORIES = array( 'login_fail', 'xmlrpc_abuse', 'path_scan', 'user_enum', 'rest_abuse', 'other' );
 
+	/**
+	 * Evidence keys that describe what this site decided to do, not what it saw.
+	 * A manual ban carries no observation beside these.
+	 */
+	const ENFORCEMENT_EVIDENCE = array( 'mode', 'days', 'enforced', 'ban', 'ttl' );
+
 	/** @var bool */
 	private static $booted = false;
+
+	/** Per-flush only. Nested callbacks must never replace another worker's token. */
+	private $token;
+	private $binding;
+	private $options;
+	private $request = false; // Unknown until the durable read, then null (absent) or its digest.
+	private $breaker;
 
 	public static function boot() {
 		if ( self::$booted ) {
@@ -123,11 +148,28 @@ class TFWP_Reporter {
 			return false;
 		}
 
+		// Drop the enforcement decision before anything is stored. A later flush
+		// then cannot turn "this site banned it" into a second, independent claim.
+		unset( $evidence[ self::GENERATION_KEY ] );
+		$evidence = self::evidence_for_report( $evidence );
+		if ( null === $evidence ) {
+			return false;
+		}
+
 		$table    = TFWP_Install::table( 'report_queue' );
 		$category = self::normalise_category( $category );
 		$json     = wp_json_encode( $evidence );
 		if ( ! is_string( $json ) || strlen( $json ) > 4000 ) {
-			$json = '';
+			$evidence = array();
+		}
+
+		// A manual report can reopen with identical values in the same second.
+		// Store the ID in the existing JSON, including for empty/oversized detail,
+		// so every upsert changes the snapshot without a table migration.
+		$evidence[ self::GENERATION_KEY ] = wp_generate_uuid4();
+		$json                             = wp_json_encode( $evidence );
+		if ( ! is_string( $json ) ) {
+			return false;
 		}
 
 		// attempts is deliberately left alone on a duplicate: a row that has
@@ -159,13 +201,32 @@ class TFWP_Reporter {
 		return true;
 	}
 
+	/**
+	 * Unsent queue rows.
+	 *
+	 * Null means the queue table is missing or the count could not be read.
+	 * That is not an empty queue. Callers must not publish it as zero.
+	 *
+	 * @return int|null
+	 */
 	public static function queue_size() {
 		global $wpdb;
 
-		$table = TFWP_Install::table( 'report_queue' );
+		if ( ! TFWP_Install::table_exists( 'report_queue' ) ) {
+			return null;
+		}
 
+		$table    = TFWP_Install::table( 'report_queue' );
+		$suppress = $wpdb->suppress_errors( true );
 		// phpcs:ignore WordPress.DB.DirectDatabaseQuery, WordPress.DB.PreparedSQL.InterpolatedNotPrepared
-		return (int) $wpdb->get_var( "SELECT COUNT(*) FROM {$table} WHERE sent_at = 0" );
+		$count = $wpdb->get_var( "SELECT COUNT(*) FROM {$table} WHERE sent_at = 0" );
+		$wpdb->suppress_errors( $suppress );
+
+		if ( null === $count || ! is_numeric( $count ) ) {
+			return null;
+		}
+
+		return (int) $count;
 	}
 
 	/**
@@ -176,9 +237,14 @@ class TFWP_Reporter {
 	public static function pending( $limit = 25 ) {
 		global $wpdb;
 
+		if ( ! TFWP_Install::table_exists( 'report_queue' ) ) {
+			return array();
+		}
+
 		$table = TFWP_Install::table( 'report_queue' );
 		$limit = max( 1, min( 500, (int) $limit ) );
 
+		$suppress = $wpdb->suppress_errors( true );
 		// phpcs:disable WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- table name from $wpdb->prefix; identifiers cannot be placeholders before WordPress 6.2.
 		// phpcs:ignore WordPress.DB.DirectDatabaseQuery -- custom table.
 		$rows = $wpdb->get_results(
@@ -191,22 +257,28 @@ class TFWP_Reporter {
 			ARRAY_A
 		);
 		// phpcs:enable WordPress.DB.PreparedSQL.InterpolatedNotPrepared
+		$wpdb->suppress_errors( $suppress );
 
 		return is_array( $rows ) ? $rows : array();
 	}
 
 	/**
-	 * Oldest unsent queue row age in seconds, or null when the queue is empty.
+	 * Oldest unsent queue row age in seconds, or null when the queue is empty or cannot be read.
 	 *
 	 * @return int|null
 	 */
 	public static function oldest_pending_age() {
 		global $wpdb;
 
-		$table = TFWP_Install::table( 'report_queue' );
+		if ( ! TFWP_Install::table_exists( 'report_queue' ) ) {
+			return null;
+		}
 
+		$table    = TFWP_Install::table( 'report_queue' );
+		$suppress = $wpdb->suppress_errors( true );
 		// phpcs:ignore WordPress.DB.DirectDatabaseQuery, WordPress.DB.PreparedSQL.InterpolatedNotPrepared
 		$created = $wpdb->get_var( "SELECT MIN(created_at) FROM {$table} WHERE sent_at = 0" );
+		$wpdb->suppress_errors( $suppress );
 		if ( null === $created || '' === $created ) {
 			return null;
 		}
@@ -248,10 +320,30 @@ class TFWP_Reporter {
 		}
 
 		try {
-			return self::flush_locked( $limit, $ids, $keep );
+			$worker = new self();
+			return $worker->flush_locked( $limit, $ids, $keep, $lock );
 		} finally {
 			TFWP_Lock::release( 'report', $lock );
 		}
+	}
+
+	/**
+	 * get_results() can return an empty array and no last_error when a
+	 * reconnect fails. Only a successful SELECT can prove a queue is empty.
+	 *
+	 * @param string $sql Prepared queue or pending option SELECT.
+	 * @return array|null Null means the read did not complete.
+	 */
+	private static function read_rows( $sql ) {
+		global $wpdb;
+
+		// phpcs:ignore WordPress.DB.DirectDatabaseQuery, WordPress.DB.PreparedSQL.NotPrepared -- all callers pass a prepared SELECT and need the actual query status.
+		$count = $wpdb->query( $sql );
+		if ( ! is_int( $count ) || ! empty( $wpdb->last_error ) || ! is_array( $wpdb->last_result ) || count( $wpdb->last_result ) !== $count ) {
+			return null;
+		}
+
+		return array_map( 'get_object_vars', $wpdb->last_result );
 	}
 
 	/**
@@ -259,7 +351,7 @@ class TFWP_Reporter {
 	 *
 	 * @return array
 	 */
-	private static function flush_locked( $limit, array $ids, $keep ) {
+	private function flush_locked( $limit, array $ids, $keep, $lock ) {
 		global $wpdb;
 
 		$result = array(
@@ -276,10 +368,24 @@ class TFWP_Reporter {
 			return $result;
 		}
 
-		// Checked before the query rather than relying on the API client to refuse:
-		// while the breaker is open there is no point reading the queue at all.
-		if ( TFWP_API::breaker_open( 'report' ) ) {
-			$result['error'] = TFWP_API::breaker_error( 'report', 'Reporting is paused' )->get_error_message();
+		$this->token   = $lock;
+		$this->binding = self::destination_binding();
+		$this->options = TFWP_Settings::report_option_hashes();
+		if ( ! $this->current() ) {
+			$result['error'] = 'Report ownership or settings could not be verified. Retry from a fresh request.';
+			return $result;
+		}
+
+		// Shutdown may already have cached an earlier status. Take one durable
+		// snapshot under the lease for dispatch and failure accounting.
+		$report_state = self::durable_state();
+		if ( false === $report_state ) {
+			$result['error'] = 'Unable to read report status. No request was sent.';
+			return $result;
+		}
+		$report_state = $report_state ?? array();
+		if ( TFWP_API::breaker_open( 'report', $report_state ) ) {
+			$result['error'] = TFWP_API::breaker_error( 'report', 'Reporting is paused', $report_state )->get_error_message();
 			return $result;
 		}
 
@@ -287,18 +393,43 @@ class TFWP_Reporter {
 		$limit = max( 1, min( self::MAX_BATCH, (int) $limit ) );
 		$ids   = array_values( array_unique( array_filter( array_map( 'absint', $ids ) ) ) );
 
+		$selected = ! empty( $ids );
+
 		// A batch that was sent but never acknowledged goes again first, with the
 		// same rows and the same id, so the server can recognise it and answer
 		// from memory instead of recording every address a second time.
 		$batch_id = '';
 		$resuming = false;
-		if ( empty( $ids ) ) {
-			$pending = self::pending_batch();
-			if ( null !== $pending ) {
-				$ids      = $pending['ids'];
-				$batch_id = $pending['id'];
-				$limit    = self::MAX_BATCH;
-				$resuming = true;
+		$pending  = self::pending_batch();
+		if ( false === $pending ) {
+			return $this->pending_error( $result, 'Unable to read the pending report batch. No request was sent.' );
+		}
+		$this->request = null === $pending ? null : hash( 'sha256', maybe_serialize( $pending ) );
+		if ( null !== $pending ) {
+			if ( ! empty( $ids ) && $ids !== $pending['ids'] ) {
+				$result['error'] = 'Resolve the pending report batch before sending a different selection.';
+				return $result;
+			}
+			$ids      = $pending['ids'];
+			$batch_id = $pending['id'];
+			$limit    = self::MAX_BATCH;
+			$resuming = true;
+			$keep     = $pending['keep'] ?? $keep;
+
+			if ( array_key_exists( 'refusal', $pending ) ) {
+				return $this->finish_refused( $pending, $result );
+			}
+
+			// A matching receipt ends the network phase. Some rows may already
+			// have retired before a failed write or verification read.
+			if ( array_key_exists( 'receipt', $pending ) ) {
+				$saved = self::saved_submission( $pending );
+				if ( ! $saved || array_column( $saved['locks'], 'id' ) !== $ids
+					|| ! self::matches_batch( $pending['receipt'], $batch_id, count( $ids ) )
+					|| empty( $pending['binding'] ) || ! is_string( $pending['binding'] ) ) {
+					return $this->pending_error( $result, 'Unable to verify the saved receipt. Reconcile the pending batch before retrying.', count( $ids ) );
+				}
+				return $this->finish_acknowledged( $pending, $pending['receipt'], $keep, $result );
 			}
 		}
 
@@ -306,117 +437,161 @@ class TFWP_Reporter {
 			$ids          = array_slice( $ids, 0, $limit );
 			$placeholders = implode( ',', array_fill( 0, count( $ids ), '%d' ) );
 			// phpcs:disable WordPress.DB.PreparedSQL.InterpolatedNotPrepared, WordPress.DB.PreparedSQLPlaceholders.UnfinishedPrepare -- table name from $wpdb->prefix and a generated list of %d placeholders; every value is prepared.
-			// phpcs:ignore WordPress.DB.DirectDatabaseQuery -- custom table.
-			$rows = $wpdb->get_results(
+			$rows = self::read_rows(
 				$wpdb->prepare(
 					// phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- placeholders are generated, values are prepared.
 					"SELECT id, ip_text, category, reason, evidence, attempts, sent_at
 					 FROM {$table} WHERE id IN ({$placeholders}) AND sent_at = 0 ORDER BY created_at ASC, id ASC",
 					$ids
-				),
-				ARRAY_A
+				)
 			);
 			// phpcs:enable WordPress.DB.PreparedSQL.InterpolatedNotPrepared, WordPress.DB.PreparedSQLPlaceholders.UnfinishedPrepare
 		} else {
 			// Oldest first, so a busy site cannot starve the reports it queued first.
 			// phpcs:disable WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- table name from $wpdb->prefix; identifiers cannot be placeholders before WordPress 6.2.
-			// phpcs:ignore WordPress.DB.DirectDatabaseQuery -- custom table.
-			$rows = $wpdb->get_results(
+			$rows = self::read_rows(
 				$wpdb->prepare(
 					// phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- table name.
 					"SELECT id, ip_text, category, reason, evidence, attempts, sent_at
 					 FROM {$table} WHERE sent_at = 0 ORDER BY created_at ASC, id ASC LIMIT %d",
 					$limit
-				),
-				ARRAY_A
+				)
 			);
 			// phpcs:enable WordPress.DB.PreparedSQL.InterpolatedNotPrepared
 		}
 
+		if ( null === $rows ) {
+			return $this->pending_error( $result, 'Unable to read the queue. Pending reports were retained.', count( $ids ) );
+		}
+		if ( ! TFWP_Lock::extend( 'report', $lock, self::FLUSH_LOCK_TTL ) ) {
+			$result['error'] = 'Report lock lost. Check the latest queue status.';
+			return $result;
+		}
 		if ( empty( $rows ) ) {
 			if ( $resuming ) {
 				// The rows of the unacknowledged batch are gone (pruned or dropped
 				// by hand), so there is nothing left to resend.
-				self::clear_pending_batch();
+				if ( ! $this->change_pending( $pending, null ) ) {
+					return $this->pending_error( $result, 'Unable to confirm removal of the pending report batch.', count( $ids ) );
+				}
+			}
+			// A missing manual selection says nothing about scheduled recovery.
+			if ( ( $resuming || empty( $ids ) ) && ! $this->clear_pending_error() ) {
+				$result['error'] = 'Unable to verify the report recovery status.';
 			}
 			return $result;
+		}
+
+		// A lost reply may already have committed. Never mint a new ID for it.
+		if ( $resuming && ( $pending['created'] > time() || time() - $pending['created'] >= 2 * DAY_IN_SECONDS ) ) {
+			return $this->pending_error( $result, 'The receipt window expired. Reconcile the pending reports before retrying.', count( $ids ) );
 		}
 
 		$items      = array();
-		$ids        = array();
+		$locks      = array();
 		$unsendable = array();
+		$submission = $resuming ? self::saved_submission( $pending ) : null;
+		if ( $resuming && ( null === $submission || array_column( $submission['locks'], 'id' ) !== $ids ) ) {
+			return $this->pending_error( $result, 'The pending report has no saved payload. Reconcile before retrying.', count( $ids ) );
+		}
 
-		foreach ( $rows as $row ) {
-			$ip = (string) $row['ip_text'];
-
-			// The allowlist can have changed since the row was queued, and an
-			// address the owner has since vouched for must not be nominated.
-			// IP ranges only: is_allowlisted() is also true for any manage_options
-			// caller, which would make every Report click from the admin screen
-			// drop the row without sending it.
-			if ( ! TFWP_IP::is_public( $ip ) || TFWP_IP::in_ranges( $ip, TFWP_Settings::allowlist() ) ) {
-				$unsendable[] = (int) $row['id'];
-				continue;
+		if ( null !== $submission ) {
+			// Hold the whole batch if a row was withdrawn or the recipient changed.
+			$hold = self::destination_binding() !== ( $pending['binding'] ?? '' ) || count( $rows ) !== count( $ids );
+			foreach ( $submission['items'] as $snapshot ) {
+				if ( TFWP_IP::in_ranges( $snapshot['value'], TFWP_Settings::allowlist() ) ) {
+					$hold = true;
+				}
 			}
-
-			$prefix_len = self::report_prefix( $ip );
-			if ( false === $prefix_len ) {
-				$unsendable[] = (int) $row['id'];
-				continue;
+			if ( $hold ) {
+				return $this->pending_error( $result, 'The destination, selection or allowlist changed. Reconcile the pending batch before retrying.', count( $ids ) );
 			}
-
-			$evidence = json_decode( (string) $row['evidence'], true );
-			if ( ! is_array( $evidence ) || empty( $evidence ) ) {
-				// The API types evidence as an object, and an empty PHP array encodes
-				// as [], so it always carries at least this much.
-				$evidence = array( 'jail' => (string) $row['category'] );
+			// The queue row is not the payload. A duplicate hit rewrites reason
+			// and evidence under the same id; posting that rewrite with the
+			// original batch id is a different request, and the server answers
+			// 409. Resend the body that was saved before the first attempt.
+			$items = $submission['items'];
+			$locks = $submission['locks'];
+		} else {
+			$ids = array();
+			foreach ( $rows as $row ) {
+				$built = self::item_from_row( $row );
+				if ( null === $built ) {
+					$unsendable[] = self::row_lock( $row );
+					continue;
+				}
+				$ids[]   = (int) $row['id'];
+				$locks[] = self::row_lock( $row );
+				$items[] = $built;
 			}
-			$evidence['source_host'] = TFWP_API::source_host();
-
-			$item = array(
-				'value'      => $ip,
-				'value_type' => 'ip',
-				'category'   => self::normalise_category( $row['category'] ),
-				'reason'     => (string) $row['reason'],
-				'evidence'   => $evidence,
-			);
-
-			// IPv6 is reported as the /64 it was counted and banned as. The
-			// prefix travels beside the address rather than inside it, so a
-			// server that predates it still accepts the report.
-			if ( null !== $prefix_len ) {
-				$item['prefix_len'] = $prefix_len;
-			}
-
-			$ids[]   = (int) $row['id'];
-			$items[] = $item;
 		}
 
 		if ( ! empty( $unsendable ) ) {
-			$result['skipped'] = self::delete( $unsendable );
+			$skipped = $this->retire_locked( $unsendable, false );
+			if ( false === $skipped || ! $this->current() ) {
+				return $this->pending_error( $result, 'Unable to remove ineligible reports. Check the report queue.' );
+			}
+			$result['skipped'] = $skipped;
 		}
 
 		if ( empty( $items ) ) {
-			if ( $resuming ) {
-				self::clear_pending_batch();
+			if ( ! $selected && ! $this->clear_pending_error() ) {
+				$result['error'] = 'Unable to verify the report recovery status.';
 			}
 			return $result;
 		}
 
-		if ( '' === $batch_id ) {
+		if ( ! $resuming ) {
 			$batch_id = self::new_batch_id();
+			$pending  = array(
+				'binding'          => $this->binding,
+				'keep'             => (bool) $keep,
+				'id'               => $batch_id,
+				'ids'              => $ids,
+				'created'          => time(),
+				'items'            => $items,
+				'locks'            => $locks,
+				'snapshot_version' => 2,
+			);
+			if ( ! $this->change_pending( null, $pending ) ) {
+				if ( ! TFWP_Lock::owned( 'report', $lock ) ) {
+					$result['error'] = 'Report lock lost. Check the latest queue status.';
+					return $result;
+				}
+				return $this->pending_error( $result, 'Unable to save the report batch. No request was sent.', count( $ids ) );
+			}
 		}
-		// Written before the request, not after: the case this exists for is the
-		// one where the request is sent and the answer never comes back.
-		self::save_pending_batch( $batch_id, $ids );
+		// Verify the durable request before sending. Never rewrite a retry's
+		// original timestamp, destination, payload or snapshot version.
+		$saved = self::pending_batch();
+		if ( $saved !== $pending || $this->binding !== $saved['binding'] || ! $this->current() ) {
+			return $this->pending_error( $result, 'Unable to verify the report batch. No request was sent.', count( $ids ) );
+		}
 
-		$response = TFWP_API::report( $items, $batch_id );
+		$response = TFWP_API::report(
+			$items,
+			$batch_id,
+			function () {
+				return $this->current();
+			},
+			function ( $breaker ) {
+				// Publish the breaker together with the guarded outcome.
+				$this->breaker = $breaker;
+			},
+			$report_state
+		);
+		// Another worker may already have resolved this request. Leave its
+		// durable outcome and operator status alone, including on HTTP errors.
+		if ( ! TFWP_Lock::extend( 'report', $lock, self::FLUSH_LOCK_TTL ) || ! $this->current() ) {
+			$result['error'] = 'Report ownership or settings changed. Check the latest queue status.';
+			return $result;
+		}
 
 		// A 2xx is not an acknowledgement on its own. A proxy error page, a
 		// captive portal or a changed API can all answer 200 with JSON, and
 		// deleting the rows on that would lose every report in the batch. Only the
 		// exact shape the report endpoint returns counts.
-		if ( ! is_wp_error( $response ) && ! self::is_acknowledged( $response ) ) {
+		if ( ! is_wp_error( $response ) && ! self::matches_batch( $response, $batch_id, count( $items ) ) ) {
 			$response = new WP_Error(
 				'tfwp_report_unacknowledged',
 				'Threatfeed answered, but not with a report acknowledgement, so the reports were kept and will be sent again.'
@@ -424,59 +599,91 @@ class TFWP_Reporter {
 		}
 
 		if ( is_wp_error( $response ) ) {
-			$result['failed'] = count( $ids );
-			$result['error']  = $response->get_error_message();
-
 			// Only a refusal of the payload itself counts against the rows. An
 			// outage, a throttle, a rejected key or a paused breaker is not the
 			// rows' fault, and counting those used to delete every queued report
 			// after five failed flushes -- that is, after any outage longer than
 			// about twenty-five minutes.
 			if ( TFWP_API::is_payload_error( $response ) ) {
-				$result['dropped'] = self::penalise( $ids );
-				self::clear_pending_batch();
+				$saved['refusal'] = $response->get_error_code();
+				if ( ! $this->change_pending( $pending, $saved ) || self::pending_batch() !== $saved ) {
+					return $this->pending_error( $result, 'Unable to save the refusal. Pending reports were retained.', count( $ids ) );
+				}
+				return $this->finish_refused( $saved, $result, $response );
 			}
 
-			self::save_state(
-				array(
-					'last_run'     => time(),
-					'batch_size'   => count( $ids ),
-					'failure_code' => $response->get_error_code(),
-					'last_dropped' => (int) $result['dropped'],
-					'last_error'   => substr( $response->get_error_message(), 0, 255 ),
-				)
-			);
-
-			self::notify_flush( $result, $items, $response );
-			return $result;
+			return $this->report_failure( $result, $items, $response );
 		}
 
-		self::clear_pending_batch();
+		// Persist only the fields needed to validate a receipt, never server
+		// messages or rejected details. Do this before the first row changes.
+		$saved['receipt'] = array_intersect_key(
+			$response,
+			array_flip( array( 'batch_id', 'status', 'accepted', 'rejected', 'receipt_version', 'duplicates' ) )
+		);
+		if ( ! $this->change_pending( $pending, $saved ) || self::pending_batch() !== $saved ) {
+			return $this->pending_error( $result, 'Unable to save the receipt. Pending reports were retained.', count( $ids ) );
+		}
 
-		// Rows are only removed (or marked sent) once the API has taken
-		// responsibility for them, so a timeout costs a resend rather than a lost
-		// report.
-		$result['sent']     = $keep ? self::mark_sent( $ids ) : self::delete( $ids );
-		$result['rejected'] = (int) $response['rejected'];
+		return $this->finish_acknowledged( $saved, $response, $keep, $result );
+	}
 
-		self::save_state(
+	/**
+	 * Finish a validated receipt without submitting the batch again.
+	 *
+	 * @param array $pending  Verified request and original queue snapshots.
+	 * @param array $response Validated receipt.
+	 * @param bool  $keep     Mark manual reports sent instead of deleting them.
+	 * @param array $result   Flush counters.
+	 */
+	private function finish_acknowledged( array $pending, array $response, $keep, array $result ) {
+		$locks = $pending['locks'];
+		$items = $pending['items'];
+
+		// Pre-generation snapshots cannot distinguish an identical reopen.
+		// After a credential change also allow verification only. In both
+		// cases a healthy read can still prove all old rows have retired.
+		$bound      = $this->binding === $pending['binding'];
+		$can_retire = $bound && 2 === ( $pending['snapshot_version'] ?? null );
+		$retired    = $can_retire ? $this->retire_locked( $locks, $keep ) : 0;
+		$remaining  = false === $retired ? null : self::unchanged_locks_remaining( $locks );
+		if ( false !== $remaining ) {
+			$error = ( true === $remaining && ! $can_retire )
+				? 'The destination changed or the saved snapshot predates observation IDs. Reconcile the pending batch before retrying.'
+				: 'The server acknowledged this batch but the queue update was incomplete. The next flush will retry the local update.';
+			return $this->pending_error( $result, $error, count( $locks ) );
+		}
+		if ( ! $this->change_pending( $pending, null ) ) {
+			return $this->pending_error( $result, 'Unable to confirm removal of the acknowledged report batch. Check the database before retrying.', count( $locks ) );
+		}
+		if ( ! $bound ) {
+			return $this->resolved_elsewhere( $result );
+		}
+		if ( ! self::save_state(
 			array(
 				'last_run'      => time(),
 				'last_success'  => time(),
-				'batch_size'    => count( $ids ),
-				'last_sent'     => $result['sent'],
+				'batch_size'    => count( $items ),
+				'last_sent'     => $retired,
 				'last_accepted' => isset( $response['accepted'] ) ? (int) $response['accepted'] : 0,
-				'last_rejected' => $result['rejected'],
+				'last_rejected' => (int) $response['rejected'],
 				'last_error'    => '',
-			)
-		);
+			),
+			$this
+		) ) {
+			$result['error'] = 'Unable to confirm the current report status. Check the queue before retrying.';
+			return $result;
+		}
+
+		$result['sent']     = $retired;
+		$result['rejected'] = (int) $response['rejected'];
 
 		// A 200 that accepted nothing is the failure this plugin is least likely to
 		// notice: the rows are gone, the flush "succeeded", and every address the
 		// site nominates is being discarded upstream. Usually it means the resolved
 		// address is the proxy's rather than the visitor's, and the API refuses
 		// private and reserved addresses.
-		if ( $result['rejected'] > 0 ) {
+		if ( $result['rejected'] > 0 && $this->current() ) {
 			$details = array();
 			if ( isset( $response['rejected_details'] ) && is_array( $response['rejected_details'] ) ) {
 				foreach ( array_slice( $response['rejected_details'], 0, 3 ) as $row ) {
@@ -499,8 +706,160 @@ class TFWP_Reporter {
 			);
 		}
 
-		self::notify_flush( $result, $items, $response );
+		$this->notify_flush( $result, $items, $response );
 		return $result;
+	}
+
+	/**
+	 * Evidence safe to store and send.
+	 *
+	 * Returns null when the only content is an enforcement decision (the site's
+	 * mode, a ban length, or a manual ban). Those are not observations, and a
+	 * single site's decision must not count as independent evidence. An empty
+	 * array means the caller supplied no detail.
+	 *
+	 * @param array $evidence
+	 * @return array|null
+	 */
+	public static function evidence_for_report( array $evidence ) {
+		// Check provenance before stripping fields for the wire format.
+		foreach ( array( 'source', 'matched', 'origin', 'kind', 'role', 'evidence_class', 'record_type' ) as $field ) {
+			$label = $evidence[ $field ] ?? '';
+			if ( ! is_string( $label ) || in_array( strtolower( trim( $label ) ), array( 'feed', 'lookup', 'blocklist', 'enforcement', 'enforcement_only', 'sighting', 'health', 'diagnostic', 'diagnostics', 'heartbeat' ), true ) ) {
+				return null;
+			}
+		}
+		if ( false === ( $evidence['independent'] ?? true ) || isset( $evidence['diagnostics'] ) || isset( $evidence['hits'], $evidence['enforcing'] ) ) {
+			return null;
+		}
+		$original = $evidence;
+		foreach ( self::ENFORCEMENT_EVIDENCE as $key ) {
+			unset( $evidence[ $key ] );
+		}
+
+		$jail = isset( $evidence['jail'] ) ? strtolower( trim( (string) $evidence['jail'] ) ) : '';
+		if ( 'manual' === $jail ) {
+			return null;
+		}
+		if ( array() !== $original && array() === $evidence ) {
+			return null;
+		}
+
+		return $evidence;
+	}
+
+	/**
+	 * One reportable item, or null when the row must not be sent.
+	 *
+	 * @param array $row Queue row.
+	 * @return array|null
+	 */
+	private static function item_from_row( array $row ) {
+		$ip = (string) $row['ip_text'];
+
+		// The allowlist can have changed since the row was queued, and an
+		// address the owner has since vouched for must not be nominated.
+		// IP ranges only: is_allowlisted() is also true for any manage_options
+		// caller, which would make every Report click from the admin screen
+		// drop the row without sending it.
+		if ( ! TFWP_IP::is_public( $ip ) || TFWP_IP::in_ranges( $ip, TFWP_Settings::allowlist() ) ) {
+			return null;
+		}
+
+		$prefix_len = self::report_prefix( $ip );
+		if ( false === $prefix_len ) {
+			return null;
+		}
+
+		$decoded = json_decode( (string) $row['evidence'], true );
+		if ( is_array( $decoded ) ) {
+			unset( $decoded[ self::GENERATION_KEY ] );
+		}
+		$evidence = self::evidence_for_report( is_array( $decoded ) ? $decoded : array() );
+		if ( null === $evidence ) {
+			return null;
+		}
+		if ( empty( $evidence ) ) {
+			// The API types evidence as an object, and an empty PHP array encodes
+			// as [], so it always carries at least this much.
+			$evidence = array( 'jail' => (string) $row['category'] );
+		}
+		$evidence['source_host'] = TFWP_API::source_host();
+
+		$item = array(
+			'value'      => $ip,
+			'value_type' => 'ip',
+			'category'   => self::normalise_category( $row['category'] ),
+			'reason'     => (string) $row['reason'],
+			'evidence'   => $evidence,
+		);
+
+		// IPv6 is reported as the /64 it was counted and banned as. The
+		// prefix travels beside the address rather than inside it, so a
+		// server that predates it still accepts the report.
+		if ( null !== $prefix_len ) {
+			$item['prefix_len'] = $prefix_len;
+		}
+
+		return $item;
+	}
+
+	/**
+	 * Column values that have to still match before a row is retired.
+	 *
+	 * @param array $row
+	 * @return array
+	 */
+	private static function row_lock( array $row ) {
+		return array(
+			'id'       => (int) $row['id'],
+			'attempts' => (int) $row['attempts'],
+			'ip_text'  => (string) $row['ip_text'],
+			'category' => (string) $row['category'],
+			'reason'   => array_key_exists( 'reason', $row ) ? $row['reason'] : null,
+			'evidence' => array_key_exists( 'evidence', $row ) ? $row['evidence'] : null,
+		);
+	}
+
+	private static function destination_binding() {
+		return hash_hmac( 'sha256', wp_json_encode( array( TFWP_Settings::api_url(), TFWP_API::source_host(), TFWP_Settings::api_key() ) ), wp_salt() );
+	}
+
+	/**
+	 * The payload saved with a pending batch, when it is complete enough to resend.
+	 *
+	 * @param array $pending
+	 * @return array|null {items:array, locks:array}
+	 */
+	private static function saved_submission( array $pending ) {
+		if ( empty( $pending['items'] ) || ! is_array( $pending['items'] ) || empty( $pending['locks'] ) || ! is_array( $pending['locks'] ) ) {
+			return null;
+		}
+
+		$items = array();
+		foreach ( $pending['items'] as $item ) {
+			if ( ! is_array( $item ) || ! isset( $item['value'], $item['category'] ) ) {
+				return null;
+			}
+			$items[] = $item;
+		}
+
+		$locks = array();
+		foreach ( $pending['locks'] as $lock ) {
+			if ( ! is_array( $lock ) || ! isset( $lock['id'], $lock['ip_text'], $lock['category'] ) ) {
+				return null;
+			}
+			$locks[] = $lock;
+		}
+
+		if ( array() === $items || count( $items ) !== count( $locks ) ) {
+			return null;
+		}
+
+		return array(
+			'items' => $items,
+			'locks' => $locks,
+		);
 	}
 
 	/**
@@ -519,58 +878,230 @@ class TFWP_Reporter {
 			&& $response['rejected'] >= 0;
 	}
 
+	/** Legacy receipts can prove completeness only when every row is counted. */
+	public static function matches_batch( $response, $batch_id, $count ) {
+		if ( ! self::is_acknowledged( $response ) || '' === $batch_id || ( $response['batch_id'] ?? null ) !== $batch_id ) {
+			return false;
+		}
+		$duplicates = 0;
+		if ( array_key_exists( 'receipt_version', $response ) || array_key_exists( 'duplicates', $response ) ) {
+			if ( 2 !== ( $response['receipt_version'] ?? null ) || ! is_int( $response['duplicates'] ?? null ) || $response['duplicates'] < 0 ) {
+				return false;
+			}
+			$duplicates = $response['duplicates'];
+		}
+		return $response['accepted'] + $response['rejected'] + $duplicates === $count;
+	}
+
 	/* ---------------------------------------------------------- pending batch */
 
 	/**
-	 * The batch that was sent without an acknowledgement, if it is still worth
-	 * resending.
+	 * Read the durable record under the report lock. get_option() can cache
+	 * absence after a failed SELECT, so it cannot authorise a new submission.
 	 *
-	 * @return array|null {id:string, ids:int[]}
+	 * @return array|null|false Null only on proven absence, false on failure.
 	 */
 	private static function pending_batch() {
-		$pending = get_option( self::PENDING_BATCH_OPTION, null );
-		if ( ! is_array( $pending ) || empty( $pending['id'] ) || empty( $pending['ids'] ) || ! is_array( $pending['ids'] ) ) {
+		global $wpdb;
+
+		$rows = self::read_rows(
+			$wpdb->prepare(
+				"SELECT option_value FROM {$wpdb->options} WHERE option_name = %s LIMIT 1",
+				self::PENDING_BATCH_OPTION
+			)
+		);
+		if ( array() === $rows ) {
 			return null;
 		}
+		if ( ! isset( $rows[0]['option_value'] ) ) {
+			return false;
+		}
 
-		// The server remembers a batch id for two days. Past that, resending
-		// under the old id proves nothing, so the rows go out as a new batch.
-		if ( empty( $pending['created'] ) || ( time() - (int) $pending['created'] ) > DAY_IN_SECONDS ) {
-			self::clear_pending_batch();
-			return null;
+		$pending = maybe_unserialize( $rows[0]['option_value'] );
+		if ( ! is_array( $pending ) || empty( $pending['id'] ) || ! is_string( $pending['id'] )
+			|| empty( $pending['ids'] ) || ! is_array( $pending['ids'] ) || count( $pending['ids'] ) > self::MAX_BATCH
+			|| ! is_int( $pending['created'] ?? null ) ) {
+			return false;
 		}
 
 		$ids = array_values( array_unique( array_filter( array_map( 'absint', $pending['ids'] ) ) ) );
-		if ( empty( $ids ) ) {
-			self::clear_pending_batch();
+		return $ids === $pending['ids'] ? $pending : false;
+	}
+
+	/**
+	 * Join the actual option rows in every write. A separate SELECT, even
+	 * immediately before the write, leaves a takeover window. All names come
+	 * from fixed plugin constants. The query contains only fingerprints of
+	 * settings, sealed connection material and any expected pending batch.
+	 *
+	 * @param array $args    Values for placeholders before the predicates.
+	 * @param bool  $request Also require this pending batch (or its absence).
+	 * @return string[] Joined tables and predicates.
+	 */
+	private function fence( array &$args, $request = true ) {
+		global $wpdb;
+
+		$tables = "{$wpdb->options} AS lease";
+		$where  = "lease.option_name = %s AND BINARY lease.option_value LIKE %s
+			AND CAST(SUBSTRING_INDEX(lease.option_value, ':', 1) AS UNSIGNED) > UNIX_TIMESTAMP()";
+		$args[] = TFWP_Lock::PREFIX . 'report';
+		$args[] = '%:' . $wpdb->esc_like( $this->token );
+
+		$expected = $this->options;
+		if ( $request && false !== $this->request ) {
+			$expected[ self::PENDING_BATCH_OPTION ] = $this->request;
+		}
+		$i = 0;
+		foreach ( $expected as $name => $hash ) {
+			$alias   = 'guard' . ( ++$i );
+			$tables .= " LEFT JOIN {$wpdb->options} AS {$alias} ON {$alias}.option_name = '{$name}'";
+			if ( null === $hash ) {
+				$where .= " AND {$alias}.option_id IS NULL";
+				continue;
+			}
+			$value  = 'home' === $name ? "TRIM(TRAILING '/' FROM {$alias}.option_value)" : "{$alias}.option_value";
+			$where .= " AND SHA2(CAST(CONVERT({$value} USING utf8mb4) AS BINARY), 256) = %s";
+			$args[] = $hash;
+		}
+		return array( $tables, $where );
+	}
+
+	/** Last check immediately before handing off to HTTP or mail. */
+	private function current() {
+		global $wpdb;
+
+		if ( null === $this->options || self::destination_binding() !== $this->binding || ! self::is_enabled() ) {
+			return false;
+		}
+		$args = array();
+
+		list( $tables, $where ) = $this->fence( $args );
+
+		// phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared, WordPress.DB.PreparedSQLPlaceholders.UnfinishedPrepare -- fixed joins and prepared values from fence().
+		$rows = self::read_rows( $wpdb->prepare( "SELECT lease.option_id FROM {$tables} WHERE {$where}", $args ) );
+		return ! empty( $rows );
+	}
+
+	/**
+	 * Atomic option mutation. The lock and settings must still match at
+	 * execution. A stale worker cannot publish even after a successful read.
+	 * The UPDATE and DELETE also compare the exact previous option value.
+	 */
+	private function write_option( $name, $before, $after ) {
+		global $wpdb;
+
+		$check_request = self::PENDING_BATCH_OPTION !== $name;
+		// phpcs:disable WordPress.DB.PreparedSQL.InterpolatedNotPrepared, WordPress.DB.PreparedSQLPlaceholders.UnfinishedPrepare, WordPress.DB.DirectDatabaseQuery -- guarded joins; option values are prepared, caches invalidated below.
+		if ( null === $before ) {
+			$args = array( $name, maybe_serialize( $after ) );
+
+			list( $tables, $where ) = $this->fence( $args, $check_request );
+
+			$sql    = "INSERT INTO {$wpdb->options} (option_name, option_value, autoload)
+				SELECT %s, %s, 'no' FROM {$tables}
+				WHERE {$where} FOR UPDATE
+				ON DUPLICATE KEY UPDATE option_name = %s";
+			$args[] = $name;
+		} else {
+			$args = array();
+			if ( null !== $after ) {
+				$args[] = maybe_serialize( $after );
+			}
+			$args[] = $name;
+			$args[] = maybe_serialize( $before );
+
+			list( $tables, $where ) = $this->fence( $args, $check_request );
+
+			$action = null === $after ? 'DELETE target FROM' : 'UPDATE';
+			$set    = null === $after ? '' : 'SET target.option_value = %s';
+			$sql    = "{$action} {$wpdb->options} AS target CROSS JOIN {$tables} {$set}
+				WHERE target.option_name = %s
+				AND CAST(CONVERT(target.option_value USING utf8mb4) AS BINARY) = CAST(CONVERT(%s USING utf8mb4) AS BINARY)
+				AND {$where}";
+		}
+		// phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared -- SQL assembled above using only fixed joins and placeholders.
+		$changed = $wpdb->query( $wpdb->prepare( $sql, $args ) );
+		// phpcs:enable WordPress.DB.PreparedSQL.InterpolatedNotPrepared, WordPress.DB.PreparedSQLPlaceholders.UnfinishedPrepare, WordPress.DB.DirectDatabaseQuery
+		if ( 1 !== $changed ) {
+			return false;
+		}
+		wp_cache_delete( $name, 'options' );
+		if ( null === $before ) {
+			wp_cache_delete( 'notoptions', 'options' );
+		}
+		return true;
+	}
+
+	private function change_pending( $before, $after ) {
+		if ( ! $this->write_option( self::PENDING_BATCH_OPTION, $before, $after ) ) {
+			return false;
+		}
+		$this->request = null === $after ? null : hash( 'sha256', maybe_serialize( $after ) );
+		return null !== $after || null === self::pending_batch();
+	}
+
+	/** Read state directly, including absence. Never merge a warm cache into a new outcome. */
+	private static function durable_state() {
+		global $wpdb;
+
+		$rows = self::read_rows(
+			$wpdb->prepare(
+				"SELECT option_value FROM {$wpdb->options} WHERE option_name = %s LIMIT 1",
+				self::STATE_OPTION
+			)
+		);
+		if ( array() === $rows ) {
 			return null;
 		}
-
-		return array(
-			'id'  => (string) $pending['id'],
-			'ids' => $ids,
-		);
+		$state = isset( $rows[0]['option_value'] ) ? maybe_unserialize( $rows[0]['option_value'] ) : false;
+		return is_array( $state ) ? $state : false;
 	}
 
-	private static function save_pending_batch( $batch_id, array $ids ) {
-		$existing = get_option( self::PENDING_BATCH_OPTION, null );
-		$created  = ( is_array( $existing ) && isset( $existing['id'], $existing['created'] ) && $existing['id'] === $batch_id )
-			? (int) $existing['created']
-			: time();
+	private function clear_pending_error() {
+		$before = self::durable_state();
+		if ( false === $before || ! $this->current() ) {
+			return false;
+		}
+		if ( empty( $before['pending_error'] ) ) {
+			return true;
+		}
+		$state = $before;
+		unset( $state['pending_error'] );
+		$state['last_error'] = '';
+		return $this->write_option( self::STATE_OPTION, $before, $state );
+	}
 
-		update_option(
-			self::PENDING_BATCH_OPTION,
+	private function resolved_elsewhere( array $result ) {
+		// No outstanding work for the old destination remains. Clear the
+		// local hold without reporting success or mailing old observations.
+		if ( ! $this->clear_pending_error() ) {
+			$result['error'] = 'Unable to verify the report recovery status.';
+		}
+		return $result;
+	}
+
+	/**
+	 * Surface local failures without recording success or mailing the batch.
+	 *
+	 * @param array  $result Flush counters.
+	 * @param string $error  Safe status message.
+	 * @param int    $failed Known batch size, if available.
+	 */
+	private function pending_error( array $result, $error, $failed = 0 ) {
+		$result['error']  = $error;
+		$result['failed'] = $failed;
+		if ( ! self::save_state(
 			array(
-				'id'      => (string) $batch_id,
-				'ids'     => array_values( array_map( 'intval', $ids ) ),
-				'created' => $created,
+				'last_run'      => time(),
+				'last_error'    => $error,
+				'pending_error' => true,
 			),
-			false
-		);
-	}
-
-	private static function clear_pending_batch() {
-		delete_option( self::PENDING_BATCH_OPTION );
+			$this
+		) ) {
+			$result['error'] = 'Unable to confirm the current report status. Check the queue before retrying.';
+			return $result;
+		}
+		return $result;
 	}
 
 	private static function new_batch_id() {
@@ -701,7 +1232,7 @@ class TFWP_Reporter {
 	 * @param array            $items
 	 * @param array|\WP_Error  $response
 	 */
-	private static function notify_flush( array $result, array $items, $response ) {
+	private function notify_flush( array $result, array $items, $response ) {
 		$to = self::alert_recipients();
 		if ( empty( $to ) ) {
 			return;
@@ -719,7 +1250,10 @@ class TFWP_Reporter {
 			return;
 		}
 
-		wp_mail( $to, $mail['subject'], $mail['body'] );
+		// Recipient and host filters can run arbitrary callbacks.
+		if ( $this->current() ) {
+			wp_mail( $to, $mail['subject'], $mail['body'] );
+		}
 	}
 
 	/**
@@ -738,7 +1272,8 @@ class TFWP_Reporter {
 		if ( ! self::is_enabled() || TFWP_API::breaker_open( 'report' ) ) {
 			return;
 		}
-		if ( self::queue_size() < 1 ) {
+		$queued = self::queue_size();
+		if ( ! is_int( $queued ) || $queued < 1 ) {
 			return;
 		}
 
@@ -864,30 +1399,166 @@ class TFWP_Reporter {
 	}
 
 	/**
-	 * Keep a successfully sent row on the status screen.
+	 * Remove or mark rows that still hold the values sent in this batch.
 	 *
-	 * @param int[] $ids
-	 * @return int
+	 * A rewritten row does not match and is left queued. False means the
+	 * database rejected the statement.
+	 *
+	 * @param array $locks row_lock() values.
+	 * @param bool  $keep  Mark sent instead of deleting.
+	 * @return int|false
 	 */
-	private static function mark_sent( array $ids ) {
+	private function retire_locked( array $locks, $keep ) {
+		$retired = 0;
+		foreach ( $locks as $lock ) {
+			if ( ! is_array( $lock ) || ! isset( $lock['id'], $lock['ip_text'], $lock['category'] ) ) {
+				return false;
+			}
+			$updated = $this->retire_one( $lock, $keep );
+			if ( false === $updated ) {
+				return false;
+			}
+			$retired += (int) $updated;
+		}
+		return $retired;
+	}
+
+	/**
+	 * @param array $lock
+	 * @param bool  $keep
+	 * @param bool  $refused Apply a refusal against the saved attempt count.
+	 * @return int|false
+	 */
+	private function retire_one( array $lock, $keep, $refused = false ) {
 		global $wpdb;
 
-		$ids = array_values( array_filter( array_map( 'absint', $ids ) ) );
+		$table = TFWP_Install::table( 'report_queue' );
+		$where = 'id = %d AND ip_text = %s AND category = %s AND sent_at = 0';
+		$args  = array( (int) $lock['id'], (string) $lock['ip_text'], (string) $lock['category'] );
+		foreach ( array( 'reason', 'evidence' ) as $column ) {
+			if ( ! array_key_exists( $column, $lock ) || null === $lock[ $column ] ) {
+				$where .= " AND {$column} IS NULL";
+			} else {
+				// The column and the connection can use different encodings.
+				// Compare exact bytes only after converting both to UTF-8.
+				$where .= " AND CAST(CONVERT({$column} USING utf8mb4) AS BINARY) = CAST(CONVERT(%s USING utf8mb4) AS BINARY)";
+				$args[] = (string) $lock[ $column ];
+			}
+		}
+
+		$action = 'DELETE queued FROM';
+		$set    = '';
+		if ( $refused ) {
+			$where .= ' AND attempts = %d';
+			$args[] = (int) $lock['attempts'];
+			// At the cap delete in the same statement under the same predicate.
+			if ( $lock['attempts'] + 1 < self::MAX_ATTEMPTS ) {
+				$action = 'UPDATE';
+				$set    = 'SET attempts = attempts + 1';
+			}
+		} elseif ( $keep ) {
+			$action = 'UPDATE';
+			$set    = 'SET sent_at = %d';
+			array_unshift( $args, time() );
+		}
+
+		list( $tables, $owned ) = $this->fence( $args );
+		// phpcs:disable WordPress.DB.PreparedSQL.InterpolatedNotPrepared, WordPress.DB.PreparedSQLPlaceholders.UnfinishedPrepare -- fixed action, column names and joins, prepared values.
+		// phpcs:ignore WordPress.DB.DirectDatabaseQuery -- custom queue.
+		return $wpdb->query(
+			$wpdb->prepare(
+				"{$action} {$table} AS queued CROSS JOIN {$tables} {$set} WHERE {$where} AND {$owned}",
+				$args
+			)
+		);
+		// phpcs:enable WordPress.DB.PreparedSQL.InterpolatedNotPrepared, WordPress.DB.PreparedSQLPlaceholders.UnfinishedPrepare
+	}
+
+	/**
+	 * True when a row we tried to retire is still unsent with the same values.
+	 *
+	 * That is a failed queue update. A row that was rewritten no longer matches,
+	 * so it does not hold the acknowledged batch open.
+	 *
+	 * @param array $locks
+	 * @return bool|null Null means verification failed.
+	 */
+	private static function unchanged_locks_remaining( array $locks, $check_attempts = false ) {
+		global $wpdb;
+
+		$ids = array();
+		$by  = array();
+		foreach ( $locks as $lock ) {
+			if ( ! is_array( $lock ) || ! isset( $lock['id'] ) ) {
+				return true;
+			}
+			$id        = (int) $lock['id'];
+			$ids[]     = $id;
+			$by[ $id ] = $lock;
+		}
 		if ( empty( $ids ) ) {
-			return 0;
+			return false;
 		}
 
 		$table        = TFWP_Install::table( 'report_queue' );
 		$placeholders = implode( ',', array_fill( 0, count( $ids ), '%d' ) );
 
-		// phpcs:ignore WordPress.DB.DirectDatabaseQuery -- custom table.
-		return (int) $wpdb->query(
+		// phpcs:disable WordPress.DB.PreparedSQL.InterpolatedNotPrepared, WordPress.DB.PreparedSQLPlaceholders.UnfinishedPrepare -- table name from $wpdb->prefix and a generated list of %d placeholders; every value is prepared.
+		$rows = self::read_rows(
 			$wpdb->prepare(
-				// phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- placeholders are generated, values are prepared.
-				"UPDATE {$table} SET sent_at = %d WHERE id IN ({$placeholders}) AND sent_at = 0",
-				array_merge( array( time() ), $ids )
+				"SELECT id, ip_text, category, reason, evidence, attempts, sent_at FROM {$table} WHERE id IN ({$placeholders})",
+				$ids
 			)
 		);
+		// phpcs:enable WordPress.DB.PreparedSQL.InterpolatedNotPrepared, WordPress.DB.PreparedSQLPlaceholders.UnfinishedPrepare
+
+		// An unsuccessful verification cannot close the acknowledged batch.
+		if ( null === $rows ) {
+			return null;
+		}
+
+		foreach ( $rows as $row ) {
+			if ( ! is_array( $row ) || ! isset( $by[ (int) $row['id'] ] ) ) {
+				continue;
+			}
+			$lock = $by[ (int) $row['id'] ];
+			if ( $check_attempts && isset( $lock['attempts'] ) && (int) $row['attempts'] !== $lock['attempts'] ) {
+				continue;
+			}
+			if ( self::same_lock( $lock, $row ) ) {
+				return true;
+			}
+		}
+
+		return false;
+	}
+
+	/**
+	 * @param array $lock
+	 * @param array $row
+	 * @return bool
+	 */
+	private static function same_lock( array $lock, array $row ) {
+		if ( (int) ( $row['sent_at'] ?? 0 ) !== 0 ) {
+			return false;
+		}
+		if ( (string) ( $row['ip_text'] ?? '' ) !== (string) $lock['ip_text'] || (string) ( $row['category'] ?? '' ) !== (string) $lock['category'] ) {
+			return false;
+		}
+		return self::same_column( $lock['reason'] ?? null, $row['reason'] ?? null )
+			&& self::same_column( $lock['evidence'] ?? null, $row['evidence'] ?? null );
+	}
+
+	/**
+	 * @param mixed $left
+	 * @param mixed $right
+	 * @return bool
+	 */
+	private static function same_column( $left, $right ) {
+		if ( null === $left || null === $right ) {
+			return null === $left && null === $right;
+		}
+		return (string) $left === (string) $right;
 	}
 
 	/**
@@ -901,42 +1572,72 @@ class TFWP_Reporter {
 	}
 
 	/**
-	 * Count a failed send against a batch, then remove whatever has run out of
-	 * attempts.
-	 *
-	 * @param int[] $ids
-	 * @return int Rows dropped.
+	 * Apply a saved refusal locally. A retry after a partial update checks
+	 * the original attempts counter as well as the observation generation.
 	 */
-	private static function penalise( array $ids ) {
-		global $wpdb;
-
-		$ids = array_values( array_filter( array_map( 'absint', $ids ) ) );
-		if ( empty( $ids ) ) {
-			return 0;
+	private function finish_refused( array $pending, array $result, $response = null ) {
+		$count = count( $pending['ids'] );
+		$saved = self::saved_submission( $pending );
+		if ( ! $saved || array_column( $saved['locks'], 'id' ) !== $pending['ids']
+			|| array_key_exists( 'receipt', $pending ) || ! is_string( $pending['refusal'] ) ) {
+			return $this->pending_error( $result, 'Unable to verify the saved refusal. Reconcile before retrying.', $count );
+		}
+		if ( null === $response ) {
+			$response = new WP_Error( $pending['refusal'], 'Threatfeed refused this report batch.' );
+		}
+		if ( ! TFWP_API::is_payload_error( $response ) ) {
+			return $this->pending_error( $result, 'Invalid refusal code. Reconcile before retrying.', $count );
+		}
+		if ( ( $pending['binding'] ?? '' ) !== $this->binding ) {
+			if ( false !== self::unchanged_locks_remaining( $saved['locks'], true ) ) {
+				return $this->pending_error( $result, 'The destination changed. Reconcile the refused batch before retrying.', $count );
+			}
+			if ( ! $this->change_pending( $pending, null ) ) {
+				return $this->pending_error( $result, 'Unable to confirm removal of the refused report batch.', $count );
+			}
+			return $this->resolved_elsewhere( $result );
 		}
 
-		$table        = TFWP_Install::table( 'report_queue' );
-		$placeholders = implode( ',', array_fill( 0, count( $ids ), '%d' ) );
+		foreach ( $saved['locks'] as $lock ) {
+			// Older snapshots have no counter. Never guess a penalty.
+			if ( ! isset( $lock['attempts'] ) || 2 !== ( $pending['snapshot_version'] ?? null ) ) {
+				continue;
+			}
+			$changed = $this->retire_one( $lock, false, true );
+			if ( false === $changed ) {
+				return $this->pending_error( $result, 'Unable to apply the saved refusal. The next flush will retry locally.', $count );
+			}
+			if ( $lock['attempts'] + 1 >= self::MAX_ATTEMPTS ) {
+				$result['dropped'] += (int) $changed;
+			}
+		}
+		if ( 2 === ( $pending['snapshot_version'] ?? null ) && false !== self::unchanged_locks_remaining( $saved['locks'], true ) ) {
+			return $this->pending_error( $result, 'Unable to verify the saved refusal. The next flush will retry locally.', $count );
+		}
+		if ( ! $this->change_pending( $pending, null ) ) {
+			return $this->pending_error( $result, 'Unable to confirm removal of the refused report batch.', $count );
+		}
+		return $this->report_failure( $result, $saved['items'], $response );
+	}
 
-		// phpcs:disable WordPress.DB.PreparedSQLPlaceholders.UnfinishedPrepare -- table name from $wpdb->prefix and a generated list of %d placeholders; every value is prepared.
-		// phpcs:ignore WordPress.DB.DirectDatabaseQuery -- custom table.
-		$wpdb->query(
-			$wpdb->prepare(
-				// phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- placeholders are generated, values are prepared.
-				"UPDATE {$table} SET attempts = attempts + 1 WHERE id IN ({$placeholders})",
-				$ids
-			)
-		);
-		// phpcs:enable WordPress.DB.PreparedSQLPlaceholders.UnfinishedPrepare
-
-		// phpcs:ignore WordPress.DB.DirectDatabaseQuery -- custom table.
-		return (int) $wpdb->query(
-			$wpdb->prepare(
-				// phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- table name.
-				"DELETE FROM {$table} WHERE attempts >= %d",
-				self::MAX_ATTEMPTS
-			)
-		);
+	private function report_failure( array $result, array $items, $response ) {
+		$result['failed'] = count( $items );
+		$result['error']  = $response->get_error_message();
+		if ( ! self::save_state(
+			array(
+				'last_run'     => time(),
+				'batch_size'   => count( $items ),
+				'failure_code' => $response->get_error_code(),
+				'last_dropped' => (int) $result['dropped'],
+				'last_error'   => substr( $result['error'], 0, 255 ),
+			),
+			$this
+		) ) {
+			$result['error'] = 'Unable to confirm the current report status. Check the queue before retrying.';
+			return $result;
+		}
+		$this->notify_flush( $result, $items, $response );
+		return $result;
 	}
 
 	/**
@@ -968,11 +1669,17 @@ class TFWP_Reporter {
 		return in_array( $category, self::CATEGORIES, true ) ? $category : 'other';
 	}
 
-	private static function save_state( array $state ) {
-		$previous = self::state();
-		$history  = isset( $previous['flush_history'] ) && is_array( $previous['flush_history'] ) ? $previous['flush_history'] : array();
-		$failure  = $state['failure_code'] ?? '';
-		$outcome  = isset( $state['last_success'] ) ? 'response' : 'error';
+	/** Flushes supply their worker so history, status and breaker share one conditional write. */
+	private static function save_state( array $state, ?self $worker = null ) {
+		$before = $worker ? self::durable_state() : self::state();
+		if ( false === $before ) {
+			return false;
+		}
+		$previous = $before ?? array();
+		unset( $previous['pending_error'] );
+		$history = isset( $previous['flush_history'] ) && is_array( $previous['flush_history'] ) ? $previous['flush_history'] : array();
+		$failure = $state['failure_code'] ?? '';
+		$outcome = isset( $state['last_success'] ) ? 'response' : 'error';
 		if ( preg_match( '/^tfwp_http_([45][0-9]{2})$/D', $failure, $matches ) ) {
 			$outcome = 'HTTP ' . $matches[1];
 		} elseif ( in_array( $failure, array( 'tfwp_report_unacknowledged', 'tfwp_breaker_open', 'tfwp_bad_json' ), true ) ) {
@@ -993,7 +1700,18 @@ class TFWP_Reporter {
 		}
 		unset( $row );
 		$state['flush_history'] = array_slice( $history, -32 );
-		update_option( self::STATE_OPTION, array_merge( $previous, $state ), false );
+		$next                   = array_merge( $previous, $state );
+		if ( ! $worker ) {
+			return update_option( self::STATE_OPTION, $next, false );
+		}
+		if ( null !== $worker->breaker ) {
+			// The status already carries the current safe error message.
+			$next['report_breaker'] = array_intersect_key( $worker->breaker, array_flip( array( 'failures', 'last_fail', 'open_until' ) ) );
+		}
+		if ( $before === $next ) {
+			return $worker->current();
+		}
+		return $worker->write_option( self::STATE_OPTION, $before, $next );
 	}
 
 	/**

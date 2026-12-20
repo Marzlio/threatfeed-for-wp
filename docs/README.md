@@ -1,8 +1,7 @@
 # Threatfeed WP documentation
 
-Threatfeed WP is a WordPress firewall that enforces a shared Threatfeed
-blocklist and reports the attackers it catches, so a detection on one site
-protects the rest. Installation is in the [README](../README.md#install).
+Threatfeed WP consumes the blocklist and can submit local observations for
+review. Receiving sites decide what to enforce. Installation is in the [README](../README.md#install).
 
 ## Start here
 
@@ -33,8 +32,9 @@ protects the rest. Installation is in the [README](../README.md#install).
 - [Configuration reference](configuration.md): every `wp-config.php` constant
   and every field on the Settings screen, with the default and the recommended
   value of each.
-- [Running it](operations.md): heartbeat, cron, multisite, updates and the
-  `wp tfwp` commands.
+- [Running it](operations.md): heartbeat, cron, multisite, updates, the
+  optional health report and the `wp tfwp` commands. The heartbeat stays
+  within 40 status fields and 4096 bytes.
 - [What it stores and what it sends](data-and-privacy.md): the tables and
   options the plugin keeps, and everything that leaves the site.
 - [Troubleshooting](troubleshooting.md): symptoms and what to check.

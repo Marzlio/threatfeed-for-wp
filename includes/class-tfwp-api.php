@@ -16,6 +16,9 @@ if ( ! defined( 'ABSPATH' ) ) {
 
 class TFWP_API {
 
+	// Request one extra byte so a truncated JSON prefix cannot pass as complete.
+	const JSON_RESPONSE_LIMIT = 1048576;
+
 	const BREAKER_THRESHOLD = 5;
 	const BREAKER_BASE      = 300;  // 5 minutes
 	const BREAKER_MAX       = 1800; // 30 minutes
@@ -146,7 +149,12 @@ class TFWP_API {
 			return self::breaker_error( 'lookup', 'Lookups are paused' );
 		}
 
-		$url = self::url( '/api/client/lookup', array( 'values' => implode( ',', $values ) ) );
+		$query = array( 'values' => implode( ',', $values ) );
+		$floor = TFWP_Settings::min_confidence();
+		if ( $floor > 0 ) {
+			$query['min_confidence'] = $floor;
+		}
+		$url = self::url( '/api/client/lookup', $query );
 		if ( is_wp_error( $url ) ) {
 			return $url;
 		}
@@ -154,10 +162,11 @@ class TFWP_API {
 		$response = wp_remote_get(
 			$url,
 			array(
-				'headers'     => self::headers(),
-				'timeout'     => (int) apply_filters( 'tfwp_lookup_timeout', 3 ),
-				'user-agent'  => self::user_agent(),
-				'redirection' => 0,
+				'headers'             => self::headers(),
+				'timeout'             => (int) apply_filters( 'tfwp_lookup_timeout', 3 ),
+				'user-agent'          => self::user_agent(),
+				'redirection'         => 0,
+				'limit_response_size' => self::JSON_RESPONSE_LIMIT + 1,
 			)
 		);
 
@@ -232,11 +241,12 @@ class TFWP_API {
 		}
 
 		$args = array(
-			'headers'     => array_merge( self::headers(), array( 'Content-Type' => 'application/json' ) ),
-			'body'        => wp_json_encode( $payload ),
-			'timeout'     => (int) apply_filters( 'tfwp_report_timeout', 10 ),
-			'user-agent'  => self::user_agent(),
-			'redirection' => 0,
+			'headers'             => array_merge( self::headers(), array( 'Content-Type' => 'application/json' ) ),
+			'body'                => wp_json_encode( $payload ),
+			'timeout'             => (int) apply_filters( 'tfwp_report_timeout', 10 ),
+			'user-agent'          => self::user_agent(),
+			'redirection'         => 0,
+			'limit_response_size' => self::JSON_RESPONSE_LIMIT + 1,
 		);
 		if ( $current && ! $current() ) {
 			return new WP_Error( 'tfwp_lock_lost', 'Report ownership or settings changed before dispatch.' );
@@ -263,11 +273,12 @@ class TFWP_API {
 		$response = wp_remote_post(
 			$url,
 			array(
-				'headers'     => array_merge( self::headers(), array( 'Content-Type' => 'application/json' ) ),
-				'body'        => wp_json_encode( $payload ),
-				'timeout'     => (int) apply_filters( 'tfwp_heartbeat_timeout', 5 ),
-				'user-agent'  => self::user_agent(),
-				'redirection' => 0,
+				'headers'             => array_merge( self::headers(), array( 'Content-Type' => 'application/json' ) ),
+				'body'                => wp_json_encode( $payload ),
+				'timeout'             => (int) apply_filters( 'tfwp_heartbeat_timeout', 5 ),
+				'user-agent'          => self::user_agent(),
+				'redirection'         => 0,
+				'limit_response_size' => self::JSON_RESPONSE_LIMIT + 1,
 			)
 		);
 
@@ -284,7 +295,11 @@ class TFWP_API {
 			);
 		}
 
-		$decoded = json_decode( (string) wp_remote_retrieve_body( $response ), true );
+		$body = self::json_body( $response );
+		if ( is_wp_error( $body ) ) {
+			return $body;
+		}
+		$decoded = json_decode( $body, true );
 		return is_array( $decoded ) ? $decoded : array();
 	}
 
@@ -306,11 +321,12 @@ class TFWP_API {
 		$response = wp_remote_post(
 			$url,
 			array(
-				'headers'     => array_merge( self::headers(), array( 'Content-Type' => 'application/json' ) ),
-				'body'        => wp_json_encode( $payload ),
-				'timeout'     => (int) apply_filters( 'tfwp_blocks_timeout', 10 ),
-				'user-agent'  => self::user_agent(),
-				'redirection' => 0,
+				'headers'             => array_merge( self::headers(), array( 'Content-Type' => 'application/json' ) ),
+				'body'                => wp_json_encode( $payload ),
+				'timeout'             => (int) apply_filters( 'tfwp_blocks_timeout', 10 ),
+				'user-agent'          => self::user_agent(),
+				'redirection'         => 0,
+				'limit_response_size' => self::JSON_RESPONSE_LIMIT + 1,
 			)
 		);
 
@@ -327,7 +343,11 @@ class TFWP_API {
 			);
 		}
 
-		$decoded = json_decode( (string) wp_remote_retrieve_body( $response ), true );
+		$body = self::json_body( $response );
+		if ( is_wp_error( $body ) ) {
+			return $body;
+		}
+		$decoded = json_decode( $body, true );
 		return is_array( $decoded ) ? $decoded : array();
 	}
 
@@ -351,11 +371,12 @@ class TFWP_API {
 		$response = wp_remote_post(
 			$url,
 			array(
-				'headers'     => array_merge( self::headers(), array( 'Content-Type' => 'application/json' ) ),
-				'body'        => wp_json_encode( $payload ),
-				'timeout'     => (int) apply_filters( 'tfwp_vuln_timeout', 40 ),
-				'user-agent'  => self::user_agent(),
-				'redirection' => 0,
+				'headers'             => array_merge( self::headers(), array( 'Content-Type' => 'application/json' ) ),
+				'body'                => wp_json_encode( $payload ),
+				'timeout'             => (int) apply_filters( 'tfwp_vuln_timeout', 40 ),
+				'user-agent'          => self::user_agent(),
+				'redirection'         => 0,
+				'limit_response_size' => self::JSON_RESPONSE_LIMIT + 1,
 			)
 		);
 
@@ -372,7 +393,11 @@ class TFWP_API {
 			);
 		}
 
-		$decoded = json_decode( (string) wp_remote_retrieve_body( $response ), true );
+		$body = self::json_body( $response );
+		if ( is_wp_error( $body ) ) {
+			return $body;
+		}
+		$decoded = json_decode( $body, true );
 		return is_array( $decoded ) ? $decoded : array();
 	}
 
@@ -394,6 +419,15 @@ class TFWP_API {
 		return in_array( $error->get_error_code(), array( 'tfwp_http_400', 'tfwp_http_413', 'tfwp_http_422' ), true );
 	}
 
+	/** Check the decompressed byte count even when a transport ignores the limit. */
+	private static function json_body( $response ) {
+		$body = (string) wp_remote_retrieve_body( $response );
+		if ( strlen( $body ) > self::JSON_RESPONSE_LIMIT ) {
+			return new WP_Error( 'tfwp_response_too_large', 'Threatfeed API response exceeded 1 MiB.' );
+		}
+		return $body;
+	}
+
 	/**
 	 * Turn a response into an array, or an error, updating the breaker either way.
 	 *
@@ -406,10 +440,14 @@ class TFWP_API {
 		}
 
 		$code = (int) wp_remote_retrieve_response_code( $response );
-		$body = (string) wp_remote_retrieve_body( $response );
-
 		if ( $code < 200 || $code >= 300 ) {
-			return self::http_error( $code, $response, $bucket, $body, 'tfwp_http_', $save_breaker, $report_state );
+			return self::http_error( $code, $response, $bucket, '', 'tfwp_http_', $save_breaker, $report_state );
+		}
+
+		$body = self::json_body( $response );
+		if ( is_wp_error( $body ) ) {
+			self::breaker_fail( $bucket, $body->get_error_message(), $save_breaker, $report_state );
+			return $body;
 		}
 
 		$decoded = json_decode( $body, true );
@@ -441,7 +479,7 @@ class TFWP_API {
 	 * @return WP_Error
 	 */
 	private static function http_error( $code, $response, $bucket, $body = '', $code_prefix = 'tfwp_http_', $save_breaker = null, $report_state = null ) {
-		$detail      = self::detail_from_body( $body );
+		$detail      = 'feed' === $bucket ? self::detail_from_body( $body ) : '';
 		$retry_after = self::retry_after( $response );
 
 		if ( 401 === $code ) {
@@ -470,15 +508,14 @@ class TFWP_API {
 			self::breaker_fail( $bucket, $message, $save_breaker, $report_state );
 		}
 
-		return new WP_Error(
-			$code_prefix . $code,
-			$message,
-			array(
-				'status'      => $code,
-				'retry_after' => $retry_after,
-				'body'        => substr( $body, 0, 500 ),
-			)
+		$data = array(
+			'status'      => $code,
+			'retry_after' => $retry_after,
 		);
+		if ( 'feed' === $bucket ) {
+			$data['body'] = substr( $body, 0, 500 );
+		}
+		return new WP_Error( $code_prefix . $code, $message, $data );
 	}
 
 	/**

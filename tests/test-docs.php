@@ -102,7 +102,7 @@ foreach ( $rendered as $key => $html ) {
 }
 check( "all $links links between guides resolve" . ( $broken ? ': ' . implode( ', ', $broken ) : '' ), $links > 30 && ! $broken );
 
-foreach ( array( 'overview', 'firewall', 'login', 'vulnerabilities', 'activity', 'diagnostics', 'settings' ) as $tab ) {
+foreach ( array( 'overview', 'firewall', 'login', 'vulnerabilities', 'activity', 'server', 'diagnostics', 'settings' ) as $tab ) {
 	check( "tab $tab has a guide", array_key_exists( TFWP_Docs::page_for_tab( $tab ), TFWP_Docs::pages() ) );
 }
 

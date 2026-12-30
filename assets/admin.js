@@ -465,6 +465,19 @@
 		} );
 	}
 
+	/* ------------------------------------------------- destructive actions */
+
+	// A form that loses something says what, and asks first.
+	function confirmations() {
+		Array.prototype.forEach.call( document.querySelectorAll( 'form[data-tfwp-confirm]' ), function ( form ) {
+			form.addEventListener( 'submit', function ( event ) {
+				if ( ! window.confirm( form.getAttribute( 'data-tfwp-confirm' ) ) ) {
+					event.preventDefault();
+				}
+			} );
+		} );
+	}
+
 	function start() {
 		// With this file running, the panels open by click rather than by
 		// keyboard focus, so Escape can close one without moving the focus.
@@ -474,6 +487,7 @@
 		Array.prototype.forEach.call( document.querySelectorAll( '[data-tfwp-countries]' ), countryPicker );
 		countryLists();
 		helpPanels();
+		confirmations();
 	}
 
 	if ( 'loading' === document.readyState ) {

@@ -5,6 +5,30 @@ those notes are what a site shows under "View details" before it updates. Keep
 the entries short and written for a site owner: what changes for them, and what
 stays off until they switch it on.
 
+## 0.3.1
+
+Protection settings stay as they are. Three things behave differently, so check them after updating:
+
+- A country stated in a header is now read only on requests from a proxy listed in `TFWP_TRUSTED_PROXIES`. If your web server sets that header itself, define `TFWP_COUNTRY_HEADER_TRUSTED` instead. The plugin warns you when the header is being ignored.
+- The kill switch no longer switches two-factor codes off. `TFWP_DISABLE_2FA` still does. Turning two-factor off for an account now takes a current code.
+- The heartbeat now includes this site's hostname, server address and trusted-proxy setup, so it can be allowed through a firewall. No visitor addresses are sent.
+
+Protection and reporting:
+
+- Blocklist lookups read one row, however long the list is. A failed download is tried again within minutes.
+- A report batch that cannot be sent is set aside, and newer reports carry on. Send it again or discard it from the Sync and reporting tab, or with `wp tfwp report-retry-batch` and `wp tfwp report-discard-batch`.
+- Activation no longer allowlists an address that may belong to a proxy or private network.
+- Lookups and cached answers use the same minimum confidence as the sync, and oversized server replies are refused.
+- An update is installed only if the download matches its published checksum.
+
+Screens and records:
+
+- Protected is shown only for a recent, checked blocklist. Destructive buttons ask first.
+- Changes to settings and the allowlist, the kill switch and clearing the log are recorded.
+- Failed logins no longer store the username that was typed, and names stored earlier are removed. Expired bans stay listed for seven days.
+- Plugins and themes can be left out of the vulnerability check.
+- Clearer wording, better contrast and screen-reader headings. The Status screen is now called Overview.
+
 ## 0.3.0
 
 This is the stable release after 0.2.11. Protection settings stay as they are. New health reports stay off until you turn them on.

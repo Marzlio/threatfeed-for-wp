@@ -8,10 +8,13 @@
  *
  * - no API key, no secret and no wp-config constant value;
  * - no username, email address or request path;
- * - not the site's name or address, and every URL in a stored error message
- *   is replaced before it is written;
+ * - every URL in a stored error message is replaced before it is written;
  * - attacker addresses cut down to their network (first two numbers of an
  *   IPv4 address, first two groups of an IPv6 one).
+ *
+ * The one section that names the site gives its public hostname, its server
+ * address and its trusted-proxy setup, which support needs to allow the site
+ * through a firewall of its own.
  *
  * Nothing here writes to the database and nothing is sent anywhere: the file
  * goes to the browser of the administrator who asked for it.
@@ -80,7 +83,8 @@ class TFWP_Diagnostics {
 	public static function render( array $sections ) {
 		$out   = array();
 		$out[] = 'Threatfeed WP diagnostics';
-		$out[] = 'Counts, settings and timings only. No keys, usernames, request paths or site address.';
+		$out[] = 'Counts, settings and timings, and how to identify this site: its hostname, server address and proxy setup.';
+		$out[] = 'No keys, usernames, request paths or visitor addresses.';
 		$out[] = 'Times are UTC.';
 
 		foreach ( $sections as $title => $rows ) {
@@ -99,12 +103,20 @@ class TFWP_Diagnostics {
 				continue;
 			}
 
+			// Validated values about the site itself, which scrubbing would
+			// otherwise remove.
+			$verbatim = isset( $rows['verbatim'] ) && is_array( $rows['verbatim'] );
+			if ( $verbatim ) {
+				$rows = $rows['verbatim'];
+			}
+
 			$width = 0;
 			foreach ( $rows as $key => $value ) {
 				$width = max( $width, strlen( (string) $key ) );
 			}
 			foreach ( $rows as $key => $value ) {
-				$out[] = str_pad( (string) $key, $width ) . '  ' . self::scalar( $value );
+				$text  = $verbatim ? trim( (string) preg_replace( '/\s+/', ' ', (string) $value ) ) : self::scalar( $value );
+				$out[] = str_pad( (string) $key, $width ) . '  ' . ( '' === $text ? '-' : $text );
 			}
 		}
 
@@ -231,7 +243,7 @@ class TFWP_Diagnostics {
 	 * Three figures the server is sent with each check-in, so staff can see
 	 * whether the jails on a site are tripping without asking for this file.
 	 *
-	 * @return array {jail_strikes_7d, jail_bans_7d, reports_queued_7d}
+	 * @return array {jail_strikes_7d, jail_bans_7d, reports_queued_7d, reports_accepted_7d}
 	 */
 	public static function jail_week() {
 		global $wpdb;
@@ -267,6 +279,17 @@ class TFWP_Diagnostics {
 			$out[ $key ] = (int) $count;
 		}
 		$wpdb->suppress_errors( $suppress );
+
+		// Sent rows leave the queue, so the table alone reads as zero on a site
+		// that reports all week. The daily counter remembers them.
+		$week                       = class_exists( 'TFWP_Reporter' ) ? TFWP_Reporter::week_counts() : array(
+			'queued'   => 0,
+			'accepted' => 0,
+		);
+		$out['reports_accepted_7d'] = (int) $week['accepted'];
+		if ( null !== $out['reports_queued_7d'] ) {
+			$out['reports_queued_7d'] = max( $out['reports_queued_7d'], (int) $week['queued'] );
+		}
 
 		return $out;
 	}
@@ -362,7 +385,9 @@ class TFWP_Diagnostics {
 		$week_jails                                    = self::jail_week();
 		$sections['Reporting']['Jail strikes, 7 days'] = (int) $week_jails['jail_strikes_7d'];
 		$sections['Reporting']['Jail bans, 7 days']    = (int) $week_jails['jail_bans_7d'];
-		$sections['Reporting']['Reports queued, 7 days'] = $week_jails['reports_queued_7d'];
+		$sections['Reporting']['Reports queued, 7 days']   = $week_jails['reports_queued_7d'];
+		$sections['Reporting']['Reports accepted, 7 days'] = (int) ( $week_jails['reports_accepted_7d'] ?? 0 );
+		$sections['Reporting']['Held report batches']      = count( TFWP_Reporter::held() );
 
 		$sections['Recent report batches, UTC (up to 32)'] = array( 'table' => array_reverse( (array) ( $report['flush_history'] ?? array() ) ) );
 		$sections['Report queue by category']              = array( 'table' => self::queue_by_category() );
@@ -484,6 +509,19 @@ class TFWP_Diagnostics {
 			'Allowlist entries'      => count( (array) TFWP_Settings::allowlist() ),
 		);
 
+		// What support needs to allow this site through a firewall of its own. It
+		// is about the site, never about a visitor, and is written as it is.
+		$identity                  = TFWP_Heartbeat::identity();
+		$sections['Site identity'] = array(
+			'verbatim' => array(
+				'Public hostname'      => $identity['site_hostname'],
+				'Server address'       => $identity['server_addr'],
+				'Trusted proxies set'  => empty( TFWP_Settings::trusted_proxies() ) ? 'no' : 'yes',
+				'Forwarded header'     => $identity['proxy_header'],
+				'Trusted proxy ranges' => $identity['proxy_ranges'],
+			),
+		);
+
 		$sections['Settings'] = self::settings( TFWP_Settings::all() );
 
 		$rows = array();
@@ -584,7 +622,7 @@ class TFWP_Diagnostics {
 	public static function constants() {
 		$out = array();
 
-		foreach ( array( 'TFWP_MODE', 'TFWP_ALLOWLIST', 'TFWP_TRUSTED_PROXIES', 'TFWP_CLIENT_IP_HEADER', 'TFWP_COUNTRY_HEADER', 'TFWP_ALLOW_HTTP_API', 'TFWP_DISABLE', 'TFWP_DISABLE_UPDATES', 'TFWP_DISABLE_2FA', 'TFWP_2FA_KEY', 'TFWP_TURNSTILE_SITE_KEY', 'TFWP_TURNSTILE_SECRET', 'TFWP_REPORT_ALERT_TO', 'TFWP_EXPORT_NGINX_PATH', 'TFWP_DATA_DIR' ) as $name ) {
+		foreach ( array( 'TFWP_MODE', 'TFWP_ALLOWLIST', 'TFWP_TRUSTED_PROXIES', 'TFWP_CLIENT_IP_HEADER', 'TFWP_COUNTRY_HEADER', 'TFWP_COUNTRY_HEADER_TRUSTED', 'TFWP_ALLOW_HTTP_API', 'TFWP_DISABLE', 'TFWP_DISABLE_UPDATES', 'TFWP_UPDATE_PUBLIC_KEY', 'TFWP_DISABLE_2FA', 'TFWP_2FA_KEY', 'TFWP_TURNSTILE_SITE_KEY', 'TFWP_TURNSTILE_SECRET', 'TFWP_REPORT_ALERT_TO', 'TFWP_EXPORT_NGINX_PATH', 'TFWP_DATA_DIR' ) as $name ) {
 			$held         = defined( $name ) ? constant( $name ) : null;
 			$out[ $name ] = ! ( null === $held || false === $held || '' === $held || array() === $held );
 		}

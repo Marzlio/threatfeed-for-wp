@@ -109,10 +109,75 @@ class TFWP_Country {
 
 	/**
 	 * Does the front end state the country on every request?
+	 *
+	 * No when the country can only arrive as a request header and no proxy has
+	 * been declared: the header is then ignored, and saying otherwise would let
+	 * strict() turn every visitor away.
 	 */
 	public static function covers_every_request() {
 		$source = self::source();
-		return '' !== $source['name'];
+		if ( '' === $source['name'] ) {
+			return false;
+		}
+		if ( self::header_trust_declared() ) {
+			return true;
+		}
+
+		$name = strtoupper( $source['name'] );
+		if ( self::SOURCE_CLOUDFLARE === $source['kind'] || false !== strpos( $name, '-' ) || 0 === strpos( $name, 'HTTP_' ) ) {
+			return isset( $_SERVER[ str_replace( '-', '_', $name ) ] ) && 0 !== strpos( $name, 'HTTP_' );
+		}
+
+		return isset( $_SERVER[ $name ] ) || ! isset( $_SERVER[ 'HTTP_' . $name ] );
+	}
+
+	/**
+	 * Has the administrator said who may state the country in a header?
+	 */
+	private static function header_trust_declared() {
+		if ( defined( 'TFWP_COUNTRY_HEADER_TRUSTED' ) && TFWP_COUNTRY_HEADER_TRUSTED ) {
+			return true;
+		}
+		$proxies = TFWP_Settings::trusted_proxies();
+		return ! empty( $proxies );
+	}
+
+	/**
+	 * Is a country header on this request to be believed?
+	 *
+	 * Only when the connection comes from a declared proxy: anyone who can reach
+	 * the server directly can send the header themselves.
+	 * TFWP_COUNTRY_HEADER_TRUSTED is for a web server that has already replaced
+	 * the proxy's address with the visitor's (mod_remoteip, nginx real_ip) and
+	 * only lets the proxy set the header.
+	 */
+	public static function headers_trusted() {
+		if ( defined( 'TFWP_COUNTRY_HEADER_TRUSTED' ) && TFWP_COUNTRY_HEADER_TRUSTED ) {
+			return true;
+		}
+		$proxies = TFWP_Settings::trusted_proxies();
+		return ! empty( $proxies ) && TFWP_IP::in_ranges( TFWP_IP::remote_addr(), $proxies );
+	}
+
+	/**
+	 * Did this request carry the country header from somewhere that is not
+	 * trusted to state it?
+	 */
+	public static function header_ignored() {
+		$source = self::source();
+		if ( '' === $source['name'] ) {
+			return false;
+		}
+
+		$name = strtoupper( str_replace( '-', '_', $source['name'] ) );
+		if ( 0 !== strpos( $name, 'HTTP_' ) ) {
+			if ( isset( $_SERVER[ $name ] ) ) {
+				return false;
+			}
+			$name = 'HTTP_' . $name;
+		}
+
+		return isset( $_SERVER[ $name ] ) && ! self::headers_trusted();
 	}
 
 	/**
@@ -132,7 +197,7 @@ class TFWP_Country {
 			$value = (string) $_SERVER[ $name ]; // phpcs:ignore WordPress.Security.ValidatedSanitizedInput
 		} else {
 			$key = ( 0 === strpos( $name, 'HTTP_' ) ) ? $name : 'HTTP_' . $name;
-			if ( isset( $_SERVER[ $key ] ) ) {
+			if ( isset( $_SERVER[ $key ] ) && self::headers_trusted() ) {
 				$value = (string) $_SERVER[ $key ]; // phpcs:ignore WordPress.Security.ValidatedSanitizedInput
 			}
 		}
@@ -224,15 +289,10 @@ class TFWP_Country {
 	 *
 	 * Choosing a source under Settings, or naming a header in wp-config, is the
 	 * administrator's statement that the front end sets it on every request,
-	 * overwriting anything a visitor
-	 * sent. Cloudflare does that for CF-IPCountry; the GeoIP modules set a
-	 * server variable a visitor cannot send at all. The peer address is not
-	 * checked as well, because the usual setup (mod_remoteip, nginx real_ip)
-	 * has already replaced it with the visitor's by the time PHP runs.
-	 *
-	 * If the origin can be reached directly, a visitor who adds the header by
-	 * hand can claim another country and step round the rule. They cannot use
-	 * it to get anyone else blocked.
+	 * overwriting anything a visitor sent. A server variable, as the GeoIP
+	 * modules set, is something a visitor cannot send at all and is read as it
+	 * is. A request header is read only from a declared proxy: see
+	 * headers_trusted().
 	 *
 	 * @return string
 	 */

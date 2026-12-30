@@ -56,8 +56,12 @@ class TFWP_Jail_Login_Fail extends TFWP_Jail {
 	public function on_login_failed( $username, $error = null ) {
 		unset( $error );
 
+		// The name itself is never stored. What people type into the username box
+		// is sometimes their password, and the trail only needs to say whether an
+		// account was being aimed at.
 		$username = is_string( $username ) ? $username : '';
-		$context  = 'user=' . $this->safe_username( $username );
+		$known    = $this->account_exists( $username );
+		$context  = 'user=' . ( '' === $username ? 'blank' : ( $known ? 'known' : 'unknown' ) );
 
 		if ( defined( 'XMLRPC_REQUEST' ) && XMLRPC_REQUEST ) {
 			$context .= ' via=xmlrpc';
@@ -65,36 +69,21 @@ class TFWP_Jail_Login_Fail extends TFWP_Jail {
 			$context .= ' via=rest';
 		}
 
-		$this->record_hit( '', $this->weight_for( $username ), $context );
+		$heavy = max( 1, (int) $this->config( 'unknown_user_weight', 2 ) );
+		$this->record_hit( '', $known ? 1 : $heavy, $context );
 	}
 
 	/**
 	 * Two queries at most, and only on a request that has already failed to
 	 * authenticate, so the extra lookup costs nothing on a healthy site.
 	 */
-	private function weight_for( $username ) {
-		$heavy = max( 1, (int) $this->config( 'unknown_user_weight', 2 ) );
-
+	private function account_exists( $username ) {
 		if ( '' === $username ) {
-			return $heavy;
+			return false;
 		}
 		if ( get_user_by( 'login', $username ) ) {
-			return 1;
+			return true;
 		}
-		if ( false !== strpos( $username, '@' ) && get_user_by( 'email', $username ) ) {
-			return 1;
-		}
-
-		return $heavy;
-	}
-
-	/**
-	 * The username ends up in the audit log and the admin screens, and it is
-	 * attacker-controlled, so keep it short and printable.
-	 */
-	private function safe_username( $username ) {
-		$username = preg_replace( '/[^\x20-\x7E]/', '', $username );
-		$username = str_replace( array( '[', ']' ), '', (string) $username );
-		return substr( $username, 0, 60 );
+		return false !== strpos( $username, '@' ) && (bool) get_user_by( 'email', $username );
 	}
 }

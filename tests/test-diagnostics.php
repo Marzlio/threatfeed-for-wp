@@ -74,7 +74,7 @@ $text = TFWP_Diagnostics::render(
 		'Empty'          => array(),
 	)
 );
-check( 'it says what it holds at the top', 0 === strpos( $text, "Threatfeed WP diagnostics\nCounts, settings and timings only." ) );
+check( 'it says what it holds at the top', 0 === strpos( $text, "Threatfeed WP diagnostics\nCounts, settings and timings, and how to identify this site: its hostname, server address and proxy setup.\nNo keys, usernames, request paths or visitor addresses." ) );
 check( 'a section has a heading', false !== strpos( $text, "\n== Blocklist sync ==\n" ) );
 check( 'keys line up', false !== strpos( $text, "Ranges stored  556377\nLast error     HTTP 503 from <url>\nStale          no\n" ) );
 check( 'a table has a header and aligned rows', false !== strpos( $text, "day         jail        bans\n2026-12-12  login_fail  3\n2026-12-13  path_scan   11\n" ) );

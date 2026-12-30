@@ -51,13 +51,13 @@ Two things stay true in monitor mode and surprise people:
 
 ## After the first day
 
-Open **Threatfeed → Status** and read the Overview. A healthy site shows:
+Open **Threatfeed → Overview**. A healthy site shows:
 
 - the header pill reading *Monitor mode* or *Enforcing*, never *Switched off*;
-- a blocklist in the hundreds of thousands of ranges, updated within the last
+- a blocklist in the hundreds of thousands of ranges, synced within the last
   sync interval;
-- *Threatfeed server: Connected* under At a glance, which means the heartbeat is
-  arriving;
+- *Check-in: Healthy* under At a glance, which means the server is hearing from
+  this site;
 - nothing marked *Fix* in the list at the top.
 
 Then decide what else to switch on. All of these are off until you choose them:
@@ -70,4 +70,4 @@ Then decide what else to switch on. All of these are off until you choose them:
 | Login challenge | Settings → Login protection | [Login security](login-security.md) |
 | Weekly summary email | Settings → Summary email and history | [The firewall](firewall.md#what-was-blocked) |
 | Edge export | Settings → Edge export | [Edge export](edge-export.md) |
-| Health report | Status → Diagnostics, after a separate key is set | [Optional health report](operations.md#optional-health-report) |
+| Health report | Diagnostics, after a separate key is set | [Optional health report](operations.md#optional-health-report) |

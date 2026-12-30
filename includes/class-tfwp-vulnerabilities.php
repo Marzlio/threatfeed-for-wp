@@ -8,10 +8,12 @@
  * Threatfeed server whether anything it runs has a known vulnerability in the
  * version installed, and says so where the owner will see it.
  *
- * What is sent is the WordPress version and the folder name and version of
- * each plugin and theme. Nothing else: no content, users, settings or keys.
- * Plugins that update from somewhere other than wordpress.org are left out,
- * since a public database has nothing on them and their names are private.
+ * What is sent is the WordPress version, the folder name and version of each
+ * installed plugin and theme, and the site's hostname. No content, users,
+ * settings or keys. Commercial and private plugins and themes are sent too:
+ * only one whose header says it updates from somewhere other than
+ * wordpress.org, or one named in the exclusion list under Settings, is left
+ * out.
  *
  * It can be switched off under Settings. It never blocks or changes anything.
  */
@@ -85,10 +87,12 @@ class TFWP_Vulnerabilities {
 			require_once ABSPATH . 'wp-admin/includes/plugin.php';
 		}
 
+		$excluded = self::excluded();
+
 		$plugins = array();
 		foreach ( get_plugins() as $file => $data ) {
 			$slug = self::plugin_slug( $file );
-			if ( '' === $slug || empty( $data['Version'] ) || self::updates_elsewhere( $data ) ) {
+			if ( '' === $slug || empty( $data['Version'] ) || self::updates_elsewhere( $data ) || in_array( $slug, $excluded, true ) ) {
 				continue;
 			}
 			$plugins[ $slug ] = array(
@@ -101,7 +105,7 @@ class TFWP_Vulnerabilities {
 		foreach ( wp_get_themes() as $slug => $theme ) {
 			$slug    = strtolower( (string) $slug );
 			$version = (string) $theme->get( 'Version' );
-			if ( ! self::is_slug( $slug ) || '' === $version ) {
+			if ( ! self::is_slug( $slug ) || '' === $version || in_array( $slug, $excluded, true ) ) {
 				continue;
 			}
 			$update_uri = (string) $theme->get( 'UpdateURI' );
@@ -119,6 +123,33 @@ class TFWP_Vulnerabilities {
 			'plugins' => array_slice( array_values( $plugins ), 0, self::MAX_ITEMS - 100 ),
 			'themes'  => array_slice( array_values( $themes ), 0, 100 ),
 		);
+	}
+
+	/**
+	 * The folder names the owner asked to keep out of the check.
+	 *
+	 * @return string[]
+	 */
+	public static function excluded() {
+		$list = TFWP_Settings::get( 'vuln_exclude', array() );
+		return is_array( $list ) ? self::clean_slugs( implode( ' ', array_map( 'strval', $list ) ) ) : array();
+	}
+
+	/**
+	 * Folder names out of whatever was typed: one per line, or separated by
+	 * commas or spaces.
+	 *
+	 * @param string $text
+	 * @return string[]
+	 */
+	public static function clean_slugs( $text ) {
+		$out = array();
+		foreach ( preg_split( '/[\s,]+/', strtolower( (string) $text ), -1, PREG_SPLIT_NO_EMPTY ) as $slug ) {
+			if ( self::is_slug( $slug ) ) {
+				$out[ $slug ] = $slug;
+			}
+		}
+		return array_slice( array_values( $out ), 0, self::MAX_ITEMS );
 	}
 
 	/**

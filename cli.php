@@ -241,6 +241,7 @@ class TFWP_CLI {
 				return;
 			}
 			TFWP_Login::disable_for( $user->ID );
+			TFWP_Failsafe::audit( '2fa_disabled', sprintf( 'Two-factor switched off for user %d', $user->ID ) );
 			WP_CLI::success( 'Two-factor authentication switched off for ' . $user->user_login . '. Their password alone now signs them in.' );
 			return;
 		}
@@ -252,7 +253,7 @@ class TFWP_CLI {
 				'two_factor' => TFWP_Login::is_enrolled( $user->ID ) ? 'on' : 'off',
 			);
 		}
-		WP_CLI::line( 'Asked for at login: ' . ( TFWP_Login::two_factor_active() ? 'yes' : 'no (kill switch or TFWP_DISABLE_2FA)' ) );
+		WP_CLI::line( 'Asked for at login: ' . ( TFWP_Login::two_factor_active() ? 'yes' : 'no (TFWP_DISABLE_2FA)' ) );
 		\WP_CLI\Utils\format_items( 'table', $rows, array( 'user', 'two_factor' ) );
 	}
 
@@ -395,6 +396,7 @@ class TFWP_CLI {
 			$this->row( 'heartbeat_last_message', ( '' === $heartbeat['last_message'] ) ? '-' : $heartbeat['last_message'] ),
 			$this->row( 'report_last_run', $this->when( (int) $report['last_run'] ) ),
 			$this->row( 'report_last_error', ( '' === $report['last_error'] ) ? '-' : $report['last_error'] ),
+			$this->row( 'report_batches_held', (string) count( TFWP_Reporter::held() ) ),
 		);
 
 		foreach ( TFWP_Jail_Manager::activity( DAY_IN_SECONDS ) as $name => $jail ) {
@@ -833,6 +835,7 @@ class TFWP_CLI {
 
 			$stored[] = $value;
 			TFWP_Settings::set( 'allowlist', array_values( $stored ) );
+			TFWP_Failsafe::audit( 'allowlist_added', $value );
 			WP_CLI::success( sprintf( 'Added %s to the allowlist.', $value ) );
 			return;
 		}
@@ -848,6 +851,7 @@ class TFWP_CLI {
 
 			$stored = array_values( array_diff( $stored, array( $value ) ) );
 			TFWP_Settings::set( 'allowlist', $stored );
+			TFWP_Failsafe::audit( 'allowlist_removed', $value );
 			WP_CLI::success( sprintf( 'Removed %s from the allowlist.', $value ) );
 			return;
 		}
@@ -914,6 +918,61 @@ class TFWP_CLI {
 		}
 
 		WP_CLI::success( $summary );
+	}
+
+	/**
+	 * Queues a held report batch to be sent again under a new batch ID.
+	 *
+	 * The server may already have counted these reports under the old ID, so
+	 * they can be counted twice.
+	 *
+	 * ## EXAMPLES
+	 *
+	 *     wp tfwp report-retry-batch
+	 *
+	 * @subcommand report-retry-batch
+	 *
+	 * @param array $args
+	 * @param array $assoc_args
+	 */
+	public function report_retry_batch( $args, $assoc_args ) {
+		unset( $args, $assoc_args );
+		$this->resolve_held( false );
+	}
+
+	/**
+	 * Deletes the reports in every held batch without sending them.
+	 *
+	 * ## OPTIONS
+	 *
+	 * [--yes]
+	 * : Do not ask first.
+	 *
+	 * ## EXAMPLES
+	 *
+	 *     wp tfwp report-discard-batch
+	 *
+	 * @subcommand report-discard-batch
+	 *
+	 * @param array $args
+	 * @param array $assoc_args
+	 */
+	public function report_discard_batch( $args, $assoc_args ) {
+		unset( $args );
+		WP_CLI::confirm( 'Delete the held reports? They will not reach Threatfeed.', $assoc_args );
+		$this->resolve_held( true );
+	}
+
+	private function resolve_held( $discard ) {
+		foreach ( TFWP_Reporter::held() as $batch ) {
+			WP_CLI::log( sprintf( '%d report(s) held since %s: %s', $batch['count'], $this->when( $batch['since'] ), $batch['reason'] ) );
+		}
+		$done = TFWP_Reporter::resolve_held( $discard );
+		if ( ! $done['ok'] ) {
+			WP_CLI::warning( $done['message'] );
+			return;
+		}
+		WP_CLI::success( $done['message'] );
 	}
 
 	/**
@@ -1155,6 +1214,7 @@ class TFWP_CLI {
 		}
 
 		TFWP_Failsafe::reset();
+		TFWP_Failsafe::audit( 'kill_switch_on', 'Disabled with wp tfwp disable' );
 
 		WP_CLI::success( sprintf( 'Disabled. Created %s.', $file ) );
 	}
@@ -1180,6 +1240,7 @@ class TFWP_CLI {
 			WP_CLI::error( sprintf( 'Could not remove %s.', $file ) );
 		} else {
 			TFWP_Failsafe::reset();
+			TFWP_Failsafe::audit( 'kill_switch_off', 'Enabled with wp tfwp enable' );
 			WP_CLI::success( sprintf( 'Removed %s.', $file ) );
 		}
 

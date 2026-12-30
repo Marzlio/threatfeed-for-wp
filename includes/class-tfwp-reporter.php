@@ -72,6 +72,13 @@ class TFWP_Reporter {
 	/** Local only. The atomic evidence comparison includes this per-write ID. */
 	private const GENERATION_KEY = '_tfwp_generation';
 
+	/** Batches set aside so the reports behind them can go. */
+	const HELD_OPTION = 'tfwp_report_held_batch';
+	const MAX_HELD    = 3;
+
+	/** Reports queued and accepted per day, for the last week. */
+	const DAYS_OPTION = 'tfwp_report_days';
+
 	/** A flush is one HTTP call with a ten second timeout; this is generous. */
 	const FLUSH_LOCK_TTL = 120;
 
@@ -93,6 +100,7 @@ class TFWP_Reporter {
 	private $options;
 	private $request = false; // Unknown until the durable read, then null (absent) or its digest.
 	private $breaker;
+	private $asked = array( self::MAX_BATCH, array(), false );
 
 	public static function boot() {
 		if ( self::$booted ) {
@@ -192,8 +200,13 @@ class TFWP_Reporter {
 		);
 
 		// phpcs:ignore WordPress.DB.DirectDatabaseQuery, WordPress.DB.PreparedSQL.NotPrepared -- custom table; the statement was prepared above.
-		if ( false === $wpdb->query( $sql ) ) {
+		$written = $wpdb->query( $sql );
+		if ( false === $written ) {
 			return false;
+		}
+		// One affected row is a new entry; an update of one already waiting is two.
+		if ( 1 === $written ) {
+			self::count_today( 'queued', 1 );
 		}
 
 		self::schedule_soon();
@@ -395,6 +408,10 @@ class TFWP_Reporter {
 
 		$selected = ! empty( $ids );
 
+		// What the caller asked for, in case a held batch is set aside and this
+		// flush starts again without it.
+		$this->asked = array( $limit, $ids, $keep );
+
 		// A batch that was sent but never acknowledged goes again first, with the
 		// same rows and the same id, so the server can recognise it and answer
 		// from memory instead of recording every address a second time.
@@ -433,6 +450,17 @@ class TFWP_Reporter {
 			}
 		}
 
+		// Rows of a batch that was set aside are not picked up again until
+		// someone decides what to do with it.
+		$held = array();
+		if ( ! $resuming ) {
+			$held = $this->live_held();
+			if ( false === $held ) {
+				return $this->pending_error( $result, 'Unable to read the held report batches. No request was sent.' );
+			}
+		}
+		$set_aside = self::locks_by_id( $held );
+
 		if ( ! empty( $ids ) ) {
 			$ids          = array_slice( $ids, 0, $limit );
 			$placeholders = implode( ',', array_fill( 0, count( $ids ), '%d' ) );
@@ -454,7 +482,7 @@ class TFWP_Reporter {
 					// phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- table name.
 					"SELECT id, ip_text, category, reason, evidence, attempts, sent_at
 					 FROM {$table} WHERE sent_at = 0 ORDER BY created_at ASC, id ASC LIMIT %d",
-					$limit
+					$limit + count( $set_aside )
 				)
 			);
 			// phpcs:enable WordPress.DB.PreparedSQL.InterpolatedNotPrepared
@@ -462,6 +490,14 @@ class TFWP_Reporter {
 
 		if ( null === $rows ) {
 			return $this->pending_error( $result, 'Unable to read the queue. Pending reports were retained.', count( $ids ) );
+		}
+		if ( $set_aside ) {
+			$found = count( $rows );
+			$rows  = array_slice( self::uncovered( $rows, $set_aside ), 0, $limit );
+			if ( $selected && $found && ! $rows ) {
+				$result['error'] = 'That report is in a held batch. Send the batch again as new, or discard it, first.';
+				return $result;
+			}
 		}
 		if ( ! TFWP_Lock::extend( 'report', $lock, self::FLUSH_LOCK_TTL ) ) {
 			$result['error'] = 'Report lock lost. Check the latest queue status.';
@@ -484,7 +520,7 @@ class TFWP_Reporter {
 
 		// A lost reply may already have committed. Never mint a new ID for it.
 		if ( $resuming && ( $pending['created'] > time() || time() - $pending['created'] >= 2 * DAY_IN_SECONDS ) ) {
-			return $this->pending_error( $result, 'The receipt window expired. Reconcile the pending reports before retrying.', count( $ids ) );
+			return $this->hold( $result, 'The receipt window expired. Reconcile the pending reports before retrying.', $pending, count( $ids ) );
 		}
 
 		$items      = array();
@@ -492,7 +528,7 @@ class TFWP_Reporter {
 		$unsendable = array();
 		$submission = $resuming ? self::saved_submission( $pending ) : null;
 		if ( $resuming && ( null === $submission || array_column( $submission['locks'], 'id' ) !== $ids ) ) {
-			return $this->pending_error( $result, 'The pending report has no saved payload. Reconcile before retrying.', count( $ids ) );
+			return $this->hold( $result, 'The pending report has no saved payload. Reconcile before retrying.', $pending, count( $ids ) );
 		}
 
 		if ( null !== $submission ) {
@@ -504,7 +540,7 @@ class TFWP_Reporter {
 				}
 			}
 			if ( $hold ) {
-				return $this->pending_error( $result, 'The destination, selection or allowlist changed. Reconcile the pending batch before retrying.', count( $ids ) );
+				return $this->hold( $result, 'The destination, selection or allowlist changed. Reconcile the pending batch before retrying.', $pending, count( $ids ) );
 			}
 			// The queue row is not the payload. A duplicate hit rewrites reason
 			// and evidence under the same id; posting that rewrite with the
@@ -647,11 +683,11 @@ class TFWP_Reporter {
 		$can_retire = $bound && 2 === ( $pending['snapshot_version'] ?? null );
 		$retired    = $can_retire ? $this->retire_locked( $locks, $keep ) : 0;
 		$remaining  = false === $retired ? null : self::unchanged_locks_remaining( $locks );
+		if ( true === $remaining && ! $can_retire ) {
+			return $this->hold( $result, 'The destination changed or the saved snapshot predates observation IDs. Reconcile the pending batch before retrying.', $pending, count( $locks ) );
+		}
 		if ( false !== $remaining ) {
-			$error = ( true === $remaining && ! $can_retire )
-				? 'The destination changed or the saved snapshot predates observation IDs. Reconcile the pending batch before retrying.'
-				: 'The server acknowledged this batch but the queue update was incomplete. The next flush will retry the local update.';
-			return $this->pending_error( $result, $error, count( $locks ) );
+			return $this->pending_error( $result, 'The server acknowledged this batch but the queue update was incomplete. The next flush will retry the local update.', count( $locks ) );
 		}
 		if ( ! $this->change_pending( $pending, null ) ) {
 			return $this->pending_error( $result, 'Unable to confirm removal of the acknowledged report batch. Check the database before retrying.', count( $locks ) );
@@ -677,6 +713,7 @@ class TFWP_Reporter {
 
 		$result['sent']     = $retired;
 		$result['rejected'] = (int) $response['rejected'];
+		self::count_today( 'accepted', isset( $response['accepted'] ) ? (int) $response['accepted'] : 0 );
 
 		// A 200 that accepted nothing is the failure this plugin is least likely to
 		// notice: the rows are gone, the flush "succeeded", and every address the
@@ -1561,6 +1598,338 @@ class TFWP_Reporter {
 		return (string) $left === (string) $right;
 	}
 
+	/* ----------------------------------------------------------- daily counts */
+
+	/**
+	 * Keep the last seven days of queued and accepted reports. Sent rows are
+	 * deleted, so counting the queue table says almost nothing about a week.
+	 * The figures are for staff, not accounting: two requests at once can lose
+	 * one count.
+	 */
+	private static function count_today( $what, $n ) {
+		if ( $n < 1 ) {
+			return;
+		}
+		$today = (int) floor( time() / DAY_IN_SECONDS );
+		$days  = self::recent_days( $today );
+
+		$days[ $today ][ $what ] = (int) ( $days[ $today ][ $what ] ?? 0 ) + (int) $n;
+		update_option( self::DAYS_OPTION, $days, false );
+	}
+
+	/** @return array<int,array> Counts for the seven days ending today. */
+	private static function recent_days( $today ) {
+		$days = get_option( self::DAYS_OPTION, array() );
+		$out  = array();
+		foreach ( is_array( $days ) ? $days : array() as $day => $counts ) {
+			if ( (int) $day > $today - 7 && (int) $day <= $today && is_array( $counts ) ) {
+				$out[ (int) $day ] = $counts;
+			}
+		}
+		return $out;
+	}
+
+	/** @return array{queued:int,accepted:int} */
+	public static function week_counts() {
+		$out = array(
+			'queued'   => 0,
+			'accepted' => 0,
+		);
+		foreach ( self::recent_days( (int) floor( time() / DAY_IN_SECONDS ) ) as $counts ) {
+			$out['queued']   += (int) ( $counts['queued'] ?? 0 );
+			$out['accepted'] += (int) ( $counts['accepted'] ?? 0 );
+		}
+		return $out;
+	}
+
+	/* ----------------------------------------------------------- held batches */
+
+	/**
+	 * A batch that can never be resent as it stands. Setting it aside lets the
+	 * reports queued behind it go. With nothing behind it, or too many already
+	 * set aside, it stays where it is.
+	 */
+	private function hold( array $result, $error, array $pending, $count ) {
+		list( $limit, $ids, $keep ) = $this->asked;
+		if ( empty( $ids ) && $this->park( $pending, $error ) ) {
+			return $this->flush_locked( $limit, array(), $keep, $this->token );
+		}
+		return $this->pending_error( $result, $error, $count );
+	}
+
+	/**
+	 * Move the pending batch onto the held list, with the rows as they were so
+	 * that they are not resent under another ID on their own.
+	 *
+	 * @return bool True when the pending slot is now free.
+	 */
+	private function park( array $pending, $reason ) {
+		$before = self::durable_held();
+		if ( false === $before ) {
+			return false;
+		}
+		$held = array();
+		foreach ( (array) $before as $batch ) {
+			if ( ( $batch['id'] ?? '' ) !== $pending['id'] ) {
+				$held[] = $batch;
+			}
+		}
+		if ( count( $held ) >= self::MAX_HELD ) {
+			return false;
+		}
+
+		$saved = self::saved_submission( $pending );
+		if ( $saved ) {
+			$locks = $saved['locks'];
+		} else {
+			// An older batch kept no copy of its rows, so hold them as they stand.
+			$rows = self::rows_by_id( $pending['ids'] );
+			if ( null === $rows ) {
+				return false;
+			}
+			$locks = array();
+			foreach ( $rows as $row ) {
+				if ( 0 === (int) $row['sent_at'] ) {
+					$locks[] = self::row_lock( $row );
+				}
+			}
+		}
+
+		if ( $locks ) {
+			$held[] = array(
+				'id'      => $pending['id'],
+				'locks'   => $locks,
+				'held_at' => time(),
+				'reason'  => $reason,
+			);
+		}
+
+		// Only worth doing when something else is waiting.
+		$set_aside = self::locks_by_id( $held );
+		$rows      = self::waiting_rows( count( $set_aside ) + 1 );
+		if ( null === $rows || ! self::uncovered( $rows, $set_aside ) ) {
+			return false;
+		}
+
+		$after = $held ? $held : null;
+		if ( $before !== $after && ! $this->write_option( self::HELD_OPTION, $before, $after ) ) {
+			return false;
+		}
+		return $this->change_pending( $pending, null );
+	}
+
+	/**
+	 * Held batches that still have rows waiting. A batch whose rows have all
+	 * been removed or rewritten since is forgotten.
+	 *
+	 * @return array|false False when the list could not be read.
+	 */
+	private function live_held() {
+		$before = self::durable_held();
+		if ( false === $before ) {
+			return false;
+		}
+		$live = array();
+		foreach ( (array) $before as $batch ) {
+			if ( false !== self::unchanged_locks_remaining( $batch['locks'] ) ) {
+				$live[] = $batch;
+			}
+		}
+		if ( null !== $before && count( $live ) !== count( $before ) ) {
+			$this->write_option( self::HELD_OPTION, $before, $live ? $live : null );
+		}
+		return $live;
+	}
+
+	/** @return array|null|false Null only on proven absence, false on failure. */
+	private static function durable_held() {
+		global $wpdb;
+
+		$rows = self::read_rows(
+			$wpdb->prepare(
+				"SELECT option_value FROM {$wpdb->options} WHERE option_name = %s LIMIT 1",
+				self::HELD_OPTION
+			)
+		);
+		if ( array() === $rows ) {
+			return null;
+		}
+		$held = isset( $rows[0]['option_value'] ) ? maybe_unserialize( $rows[0]['option_value'] ) : false;
+		if ( ! is_array( $held ) ) {
+			return false;
+		}
+		foreach ( $held as $batch ) {
+			if ( ! is_array( $batch ) || empty( $batch['id'] ) || empty( $batch['locks'] ) || ! is_array( $batch['locks'] ) ) {
+				return false;
+			}
+		}
+		return $held;
+	}
+
+	/** @return array<int,array> Row locks of the given batches, by queue row id. */
+	private static function locks_by_id( array $batches ) {
+		$out = array();
+		foreach ( $batches as $batch ) {
+			foreach ( (array) ( $batch['locks'] ?? array() ) as $lock ) {
+				if ( isset( $lock['id'], $lock['ip_text'], $lock['category'] ) ) {
+					$out[ (int) $lock['id'] ] = $lock;
+				}
+			}
+		}
+		return $out;
+	}
+
+	/** Rows that no held batch covers. */
+	private static function uncovered( array $rows, array $set_aside ) {
+		$out = array();
+		foreach ( $rows as $row ) {
+			$id = (int) $row['id'];
+			if ( ! isset( $set_aside[ $id ] ) || ! self::same_lock( $set_aside[ $id ], $row ) ) {
+				$out[] = $row;
+			}
+		}
+		return $out;
+	}
+
+	/** @return array|null Unsent rows, oldest first. */
+	private static function waiting_rows( $limit ) {
+		global $wpdb;
+
+		$table = TFWP_Install::table( 'report_queue' );
+		// phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- table name.
+		return self::read_rows( $wpdb->prepare( "SELECT id, ip_text, category, reason, evidence, attempts, sent_at FROM {$table} WHERE sent_at = 0 ORDER BY created_at ASC, id ASC LIMIT %d", $limit ) );
+	}
+
+	/** @return array|null */
+	private static function rows_by_id( array $ids ) {
+		global $wpdb;
+
+		$ids = array_values( array_filter( array_map( 'absint', $ids ) ) );
+		if ( ! $ids ) {
+			return array();
+		}
+		$table = TFWP_Install::table( 'report_queue' );
+		$marks = implode( ',', array_fill( 0, count( $ids ), '%d' ) );
+		// phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared, WordPress.DB.PreparedSQLPlaceholders.UnfinishedPrepare -- table name and generated placeholders.
+		return self::read_rows( $wpdb->prepare( "SELECT id, ip_text, category, reason, evidence, attempts, sent_at FROM {$table} WHERE id IN ({$marks})", $ids ) );
+	}
+
+	/**
+	 * Batches waiting for a person: those set aside, and the pending one when it
+	 * is blocked on an error.
+	 *
+	 * @return array<int,array{id:string,count:int,since:int,reason:string}>
+	 */
+	public static function held() {
+		$out  = array();
+		$held = get_option( self::HELD_OPTION, array() );
+		foreach ( is_array( $held ) ? $held : array() as $batch ) {
+			$out[] = array(
+				'id'     => (string) ( $batch['id'] ?? '' ),
+				'count'  => count( (array) ( $batch['locks'] ?? array() ) ),
+				'since'  => (int) ( $batch['held_at'] ?? 0 ),
+				'reason' => (string) ( $batch['reason'] ?? '' ),
+			);
+		}
+
+		$state   = self::state();
+		$pending = get_option( self::PENDING_BATCH_OPTION, null );
+		if ( ! empty( $state['pending_error'] ) && null !== $pending ) {
+			$out[] = array(
+				'id'     => is_array( $pending ) ? (string) ( $pending['id'] ?? '' ) : '',
+				'count'  => is_array( $pending ) && is_array( $pending['ids'] ?? null ) ? count( $pending['ids'] ) : 0,
+				'since'  => is_array( $pending ) ? (int) ( $pending['created'] ?? 0 ) : 0,
+				'reason' => (string) $state['last_error'],
+			);
+		}
+		return $out;
+	}
+
+	/**
+	 * Settle every held batch, on a person's say-so.
+	 *
+	 * Sending again leaves the rows queued for a new batch ID. The server may
+	 * already have counted them under the old one. Discarding deletes the rows
+	 * that have not changed since the batch was made.
+	 *
+	 * @param bool $discard Delete the reports instead of sending them again.
+	 * @return array{ok:bool,message:string}
+	 */
+	public static function resolve_held( $discard ) {
+		$lock = TFWP_Lock::acquire( 'report', self::FLUSH_LOCK_TTL );
+		if ( false === $lock ) {
+			return array(
+				'ok'      => false,
+				'message' => 'A report flush is running. Try again in a minute.',
+			);
+		}
+
+		try {
+			$batches = self::held();
+			if ( ! $batches ) {
+				return array(
+					'ok'      => false,
+					'message' => 'No report batch is held.',
+				);
+			}
+
+			$count = array_sum( array_column( $batches, 'count' ) );
+			$state = self::state();
+
+			if ( $discard ) {
+				$all = get_option( self::HELD_OPTION, array() );
+				$all = is_array( $all ) ? $all : array();
+				if ( ! empty( $state['pending_error'] ) ) {
+					$pending = get_option( self::PENDING_BATCH_OPTION, null );
+					if ( is_array( $pending ) ) {
+						$all[] = $pending;
+					}
+				}
+				$count = 0;
+				foreach ( $all as $batch ) {
+					$locks = self::locks_by_id( array( $batch ) );
+					$rows  = self::rows_by_id( $locks ? array_keys( $locks ) : (array) ( $batch['ids'] ?? array() ) );
+					if ( null === $rows ) {
+						return array(
+							'ok'      => false,
+							'message' => 'The report queue could not be read. Nothing was discarded.',
+						);
+					}
+					$ids = array();
+					foreach ( $rows as $row ) {
+						$id = (int) $row['id'];
+						if ( 0 === (int) $row['sent_at'] && ( ! isset( $locks[ $id ] ) || self::same_lock( $locks[ $id ], $row ) ) ) {
+							$ids[] = $id;
+						}
+					}
+					$count += self::delete( $ids );
+				}
+			}
+
+			delete_option( self::HELD_OPTION );
+			if ( ! empty( $state['pending_error'] ) ) {
+				delete_option( self::PENDING_BATCH_OPTION );
+				unset( $state['pending_error'] );
+				$state['last_error'] = '';
+				update_option( self::STATE_OPTION, $state, false );
+			}
+
+			TFWP_Failsafe::log(
+				$discard ? 'report_batch_discarded' : 'report_batch_requeued',
+				array( 'reason' => sprintf( '%d report(s)', $count ) )
+			);
+
+			return array(
+				'ok'      => true,
+				'message' => $discard
+					? sprintf( 'Discarded %d held report(s).', $count )
+					: sprintf( '%d held report(s) are back in the queue and will go under a new batch ID.', $count ),
+			);
+		} finally {
+			TFWP_Lock::release( 'report', $lock );
+		}
+	}
+
 	/**
 	 * Drop a queue row without sending it.
 	 *
@@ -1589,7 +1958,11 @@ class TFWP_Reporter {
 			return $this->pending_error( $result, 'Invalid refusal code. Reconcile before retrying.', $count );
 		}
 		if ( ( $pending['binding'] ?? '' ) !== $this->binding ) {
-			if ( false !== self::unchanged_locks_remaining( $saved['locks'], true ) ) {
+			$remaining = self::unchanged_locks_remaining( $saved['locks'], true );
+			if ( true === $remaining ) {
+				return $this->hold( $result, 'The destination changed. Reconcile the refused batch before retrying.', $pending, $count );
+			}
+			if ( null === $remaining ) {
 				return $this->pending_error( $result, 'The destination changed. Reconcile the refused batch before retrying.', $count );
 			}
 			if ( ! $this->change_pending( $pending, null ) ) {

@@ -2,7 +2,7 @@
 /**
  * Live lookups against the API, with local caching.
  *
- * The synced blocklist is a high-confidence subset, so an address can be known
+ * The synced blocklist can lag new reports, so an address can be known
  * upstream and absent locally. A lookup closes that gap, but it is a network
  * call on the request path: it is only ever made for requests that justify it,
  * and both answers are cached so a repeat visitor costs nothing.
@@ -34,13 +34,17 @@ class TFWP_Lookup {
 			return null;
 		}
 
-		if ( array_key_exists( $ip, self::$memo ) ) {
-			return self::$memo[ $ip ];
+		if ( ! TFWP_Settings::get( 'lookup_enabled', 1 ) ) {
+			return null;
+		}
+		$scope = self::scope();
+		if ( isset( self::$memo[ $ip ] ) && self::$memo[ $ip ][0] === $scope ) {
+			return self::$memo[ $ip ][1];
 		}
 
 		$cached = self::cached( $ip );
 		if ( null !== $cached ) {
-			self::$memo[ $ip ] = $cached;
+			self::$memo[ $ip ] = array( $scope, $cached );
 			return $cached;
 		}
 
@@ -53,7 +57,7 @@ class TFWP_Lookup {
 			// No verdict is cached on failure. Caching "unknown" would mean an
 			// outage suppressed lookups for hours after it ended, and the circuit
 			// breaker in the API client already stops us retrying in a tight loop.
-			self::$memo[ $ip ] = null;
+			self::$memo[ $ip ] = array( $scope, null );
 			return null;
 		}
 
@@ -64,14 +68,14 @@ class TFWP_Lookup {
 		// is "unknown", and unknown must never be cached as "listed" for twelve
 		// hours or "clean" for two.
 		if ( ! array_key_exists( 'listed', $row ) || ! is_bool( $row['listed'] ) ) {
-			self::$memo[ $ip ] = null;
+			self::$memo[ $ip ] = array( $scope, null );
 			return null;
 		}
 
 		$listed = $row['listed'];
 
 		self::remember( $ip, $listed, $row );
-		self::$memo[ $ip ] = $listed;
+		self::$memo[ $ip ] = array( $scope, $listed );
 
 		return $listed;
 	}
@@ -97,7 +101,7 @@ class TFWP_Lookup {
 			return null;
 		}
 
-		$entry = get_transient( self::key( $ip ) );
+		$entry = self::cached_details( $ip );
 		if ( ! is_array( $entry ) || ! isset( $entry['listed'] ) ) {
 			return null;
 		}
@@ -120,8 +124,15 @@ class TFWP_Lookup {
 		}
 
 		$entry = get_transient( self::key( $ip ) );
+		if ( ! is_array( $entry ) || ( $entry['scope'] ?? null ) !== self::scope() ) {
+			return null;
+		}
+		unset( $entry['scope'] );
+		return $entry;
+	}
 
-		return is_array( $entry ) ? $entry : null;
+	private static function scope() {
+		return hash_hmac( 'sha256', TFWP_Settings::api_url() . '|' . TFWP_Settings::min_confidence(), TFWP_Settings::api_key() );
 	}
 
 	/**
@@ -161,6 +172,7 @@ class TFWP_Lookup {
 		$entry = array(
 			'listed'     => $listed ? 1 : 0,
 			'checked_at' => time(),
+			'scope'      => self::scope(),
 			'feed'       => isset( $row['feed'] ) ? substr( (string) $row['feed'], 0, 64 ) : '',
 			'confidence' => isset( $row['confidence'] ) ? (int) $row['confidence'] : 0,
 			'country'    => isset( $row['country'] ) ? substr( (string) $row['country'], 0, 8 ) : '',

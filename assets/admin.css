@@ -12,7 +12,9 @@
 	--tfwp-line: #dcdcde;
 	--tfwp-surface: #fff;
 	--tfwp-accent: #2271b1;
-	--tfwp-good: #00a32a;
+	--tfwp-good: #007017;
+	--tfwp-on: #135e96;
+	--tfwp-on-bg: #f0f6fc;
 	--tfwp-good-bg: #edfaef;
 	--tfwp-warn: #996800;
 	--tfwp-warn-bg: #fcf9e8;
@@ -164,7 +166,7 @@
 
 .tfwp-pill.is-good {
 	background: var(--tfwp-good-bg);
-	color: #007017;
+	color: var(--tfwp-good);
 }
 
 .tfwp-pill.is-warn {
@@ -175,6 +177,11 @@
 .tfwp-pill.is-bad {
 	background: var(--tfwp-bad-bg);
 	color: var(--tfwp-bad);
+}
+
+.tfwp-pill.is-on {
+	background: var(--tfwp-on-bg);
+	color: var(--tfwp-on);
 }
 
 .tfwp-pill.is-large {
@@ -188,7 +195,7 @@
 	border-radius: 4px;
 	background: var(--tfwp-idle-bg);
 	color: #50575e;
-	font-family: Consolas, Monaco, monospace;
+	font-weight: 600;
 	font-size: 12px;
 	line-height: 20px;
 	white-space: nowrap;
@@ -206,7 +213,7 @@
 
 .tfwp-tag.is-good {
 	background: var(--tfwp-good-bg);
-	color: #007017;
+	color: var(--tfwp-good);
 }
 
 /* ------------------------------------------------------------------- cards */
@@ -759,6 +766,15 @@
 	border-top: 1px solid var(--tfwp-line);
 	border-radius: 0 0 8px 8px;
 	background: #f6f7f7;
+}
+
+.tfwp .tfwp-card-body.is-divided {
+	padding: 16px 20px;
+	border-top: 1px solid var(--tfwp-line);
+}
+
+.tfwp .tfwp-card-body.is-divided.is-table {
+	padding: 0;
 }
 
 .tfwp-savebar p.submit {

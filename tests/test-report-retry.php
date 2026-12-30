@@ -623,11 +623,37 @@ $old_batch = array(
 );
 update_option( TFWP_Reporter::PENDING_BATCH_OPTION, $old_batch );
 seed_row( '203.0.113.26', 'login_fail', 'new observation', $rewritten );
-$before = $wpdb->rows;
-$held   = TFWP_Reporter::flush();
-check( 'an old batch needs reconciliation', 1 === $held['failed'] && false !== strpos( $held['error'], 'no saved payload' ) );
-check( 'a scheduled retry cannot rebuild or replace the old batch', $before === $wpdb->rows && $old_batch === pending_option() && array() === TFWP_API::$calls );
-check( 'the hold is visible in report status', $held['error'] === TFWP_Reporter::state()['last_error'] );
+$before             = reset( $wpdb->rows );
+TFWP_API::$script[] = ack( 1, 0, 0 );
+$result             = TFWP_Reporter::flush();
+$parked             = TFWP_Reporter::held();
+check( 'an old batch is set aside for reconciliation', 1 === count( $parked ) && $old_batch['id'] === $parked[0]['id'] && false !== strpos( $parked[0]['reason'], 'no saved payload' ) );
+check( 'a scheduled retry neither rebuilds nor sends the old batch', $before === reset( $wpdb->rows ) && 1 === count( TFWP_API::$calls ) && 1 === count( TFWP_API::$calls[0]['items'] ) );
+check( 'newer reports pass the held batch', 1 === $result['sent'] && array( $old_row ) === array_values( array_column( $wpdb->rows, 'id' ) ) );
+TFWP_Reporter::flush();
+check( 'the held row is not picked up by a later run', 1 === count( TFWP_API::$calls ) && array( $old_row ) === array_values( array_column( $wpdb->rows, 'id' ) ) );
+
+$discard = TFWP_Reporter::resolve_held( true );
+check( 'discarding drops the held batch and its row', $discard['ok'] && array() === TFWP_Reporter::held() && array() === $wpdb->rows );
+
+echo "== a held batch can be sent again as a new one ==\n";
+reset_lab();
+$old_row = seed_row( '203.0.113.25', 'login_fail', 'old observation', $observation );
+update_option(
+	TFWP_Reporter::PENDING_BATCH_OPTION,
+	array(
+		'id'      => 'wp-0123456789abcdef01234567',
+		'ids'     => array( $old_row ),
+		'created' => time() - 60,
+	)
+);
+TFWP_Reporter::flush();
+check( 'a lone old batch is held without a call', 1 === count( TFWP_Reporter::held() ) && array() === TFWP_API::$calls );
+$retry = TFWP_Reporter::resolve_held( false );
+check( 'retrying releases it', $retry['ok'] && array() === TFWP_Reporter::held() );
+TFWP_API::$script[] = ack( 1, 0, 0 );
+TFWP_Reporter::flush();
+check( 'and it goes out under a new batch id', 1 === count( TFWP_API::$calls ) && 'wp-0123456789abcdef01234567' !== TFWP_API::$calls[0]['batch_id'] && array() === $wpdb->rows );
 
 echo "== failed reads are not empty queues ==\n";
 reset_lab();

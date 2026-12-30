@@ -12,17 +12,28 @@ if ( $locked ) {
 }
 
 class TFWP_Settings {
-	public static $values = array();
+	public static $values  = array();
+	public static $proxies = array( '198.51.100.1' );
 	public static function get( $key, $default = null ) {
 		return array_key_exists( $key, self::$values ) ? self::$values[ $key ] : $default;
+	}
+	public static function trusted_proxies() {
+		return self::$proxies;
 	}
 }
 
 // The visitor's address and what a lookup said about it, as the rule sees them.
 class TFWP_IP {
 	public static $client = '203.0.113.9';
+	public static $remote = '198.51.100.1';
 	public static function client_ip() {
 		return self::$client;
+	}
+	public static function remote_addr() {
+		return self::$remote;
+	}
+	public static function in_ranges( $ip, array $ranges ) {
+		return in_array( $ip, $ranges, true );
 	}
 	public static function is_public( $ip ) {
 		return 0 !== strpos( $ip, '10.' ) && 0 !== strpos( $ip, '127.' );
@@ -99,6 +110,34 @@ if ( $locked ) {
 	TFWP_Settings::$values['country_header'] = 'X-Country-Code';
 	$_SERVER                                 = array( 'HTTP_X_COUNTRY_CODE' => 'FR' );
 	check( 'a header name with hyphens works', 'FR' === TFWP_Country::from_server() );
+
+	echo "== a header is only believed from a declared proxy ==\n";
+	TFWP_Settings::$values = array( 'country_source' => 'cloudflare' );
+	$_SERVER               = array( 'HTTP_CF_IPCOUNTRY' => 'ZA' );
+	TFWP_IP::$remote       = '203.0.113.9';
+	check( 'a visitor reaching the server directly cannot state a country', '' === TFWP_Country::from_server() );
+	check( 'and the front end is still expected to state it', true === TFWP_Country::covers_every_request() );
+	TFWP_IP::$remote        = '198.51.100.1';
+	TFWP_Settings::$proxies = array();
+	check( 'with no proxy declared the header is ignored', '' === TFWP_Country::from_server() );
+	check( 'and it is not counted as covering every request', false === TFWP_Country::covers_every_request() );
+	TFWP_Settings::$values = array(
+		'allowed_countries' => array( 'ZA' ),
+		'country_mode'      => 'allow',
+		'country_unknown'   => 'block',
+		'country_source'    => 'cloudflare',
+		'country_scope'     => 'site',
+	);
+	check( 'so strict cannot turn everyone away', false === TFWP_Country::strict() && '' === TFWP_Country::verdict( TFWP_IP::$client, true ) );
+	TFWP_Settings::$values = array(
+		'country_source' => 'server',
+		'country_header' => 'TF_COUNTRY',
+	);
+	$_SERVER = array( 'TF_COUNTRY' => 'NL' );
+	check( 'a server variable needs no proxy', 'NL' === TFWP_Country::from_server() && true === TFWP_Country::covers_every_request() );
+	$_SERVER = array( 'HTTP_TF_COUNTRY' => 'NL' );
+	check( 'the header of the same name does', '' === TFWP_Country::from_server() && false === TFWP_Country::covers_every_request() );
+	TFWP_Settings::$proxies = array( '198.51.100.1' );
 
 	echo "== bad names ==\n";
 	TFWP_Settings::$values['country_header'] = 'bad name; drop';

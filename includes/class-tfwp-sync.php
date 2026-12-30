@@ -57,6 +57,30 @@ class TFWP_Sync {
 	}
 
 	/**
+	 * Try a failed download again in minutes rather than at the next interval:
+	 * after about 5, 10 and 20, then leave it to the regular schedule. The random
+	 * part keeps sites that failed together from returning together.
+	 *
+	 * A rejected key stays rejected, and an open circuit breaker already sets its
+	 * own wait, so neither is retried early.
+	 *
+	 * @param WP_Error $error Why the download failed.
+	 */
+	private static function schedule_retry( $error ) {
+		if ( in_array( $error->get_error_code(), array( 'tfwp_breaker_open', 'tfwp_feed_http_401', 'tfwp_feed_http_403' ), true ) ) {
+			return;
+		}
+
+		$failures = (int) self::state()['failures'];
+		if ( $failures < 1 || $failures > 3 || wp_next_scheduled( 'tfwp_sync', array( 'retry' ) ) ) {
+			return;
+		}
+
+		$delay = 5 * MINUTE_IN_SECONDS * ( 1 << ( $failures - 1 ) );
+		wp_schedule_single_event( time() + $delay + wp_rand( 0, 120 ), 'tfwp_sync', array( 'retry' ) );
+	}
+
+	/**
 	 * @param bool $force Ignore the stored ETag.
 	 * @return array
 	 */
@@ -162,7 +186,9 @@ class TFWP_Sync {
 
 		if ( is_wp_error( $response ) ) {
 			self::delete_file( $file );
-			return self::result( 'error', $response->get_error_message(), 0, $started, true, 'download', $response );
+			$result = self::result( 'error', $response->get_error_message(), 0, $started, true, 'download', $response );
+			self::schedule_retry( $response );
+			return $result;
 		}
 
 		if ( 304 === (int) $response['status'] ) {
@@ -207,13 +233,14 @@ class TFWP_Sync {
 				'etag'           => (string) $response['etag'],
 				'import_metrics' => array(
 					'ipv4'               => $imported['ipv4'],
-					'ipv6'               => $imported['rows'] - $imported['ipv4'],
+					'ipv6'               => $imported['entries'] - $imported['ipv4'],
 					'download_s'         => round( $download_time, 3 ),
 					'db_s'               => round( $imported['db_time'], 3 ),
 					'processing_s'       => round( max( 0, microtime( true ) - $import_start - $imported['db_time'] ), 3 ),
 					'request_peak_bytes' => memory_get_peak_usage( true ),
 				),
 				'rows'           => $imported['rows'],
+				'entries'        => $imported['entries'],
 				'floor'          => $floor,
 				'verified'       => $imported['verified'] ? 1 : 0,
 				'last_skipped'   => $imported['skipped'],
@@ -388,13 +415,17 @@ class TFWP_Sync {
 		// the blocklist. Refusing leaves the previous list in place, which is the
 		// safe direction. Kept even for a verified feed, because a fault upstream
 		// can produce a short list that is complete and still wrong.
-		if ( ! $accept_smaller && $existing > 0 && $rows < (int) floor( $existing / 2 ) ) {
+		// Compared entry for entry: the stored table is shorter than the feed it
+		// came from once overlaps are merged, which would loosen the guard.
+		$previous = (int) self::state()['entries'];
+		$previous = ( $existing > 0 && $previous > 0 ) ? $previous : $existing;
+		if ( ! $accept_smaller && $previous > 0 && $rows < (int) floor( $previous / 2 ) ) {
 			return new WP_Error(
 				'tfwp_import_shrunk',
 				sprintf(
-					'Refused to swap in %1$d ranges, less than half the %2$d already stored. %3$s If the smaller list is expected, use "Accept smaller feed" on the Status page or run: wp tfwp sync --accept-smaller',
+					'Refused to swap in %1$d entries, less than half the %2$d in the stored list. %3$s If the smaller list is expected, use "Accept smaller feed" under Diagnostics or run: wp tfwp sync --accept-smaller',
 					$rows,
-					$existing,
+					$previous,
 					( null !== $declared )
 						? 'The download itself is complete, so the list upstream really is that much shorter.'
 						: 'The download was probably truncated.'
@@ -403,12 +434,22 @@ class TFWP_Sync {
 		}
 
 		$db_start = microtime( true );
+		$removed  = TFWP_Store::merge_import(
+			static function () use ( $lock ) {
+				return '' === $lock || TFWP_Lock::extend( 'sync', $lock, self::LOCK_TTL );
+			}
+		);
+		if ( false === $removed ) {
+			return new WP_Error( 'tfwp_import_merge', 'Overlapping ranges in the new blocklist could not be merged, so the previous list was kept.' );
+		}
 		if ( ! TFWP_Store::swap_import() ) {
 			return new WP_Error( 'tfwp_import_swap', 'The staged blocklist could not be swapped in.' );
 		}
+		update_option( TFWP_Store::MERGED_OPTION, 1, true );
 
 		return array(
-			'rows'     => $rows,
+			'rows'     => $rows - $removed,
+			'entries'  => $rows,
 			'ipv4'     => $ipv4,
 			'db_time'  => $db_time + ( microtime( true ) - $db_start ),
 			'skipped'  => $skipped,
@@ -485,6 +526,8 @@ class TFWP_Sync {
 			'floor'        => 0,
 			// 1 when the last import was checked against the server's own count.
 			'verified'     => 0,
+			// Usable feed entries in that import, before overlaps were merged.
+			'entries'      => 0,
 		);
 
 		$state = get_option( self::STATE_OPTION, array() );

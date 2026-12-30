@@ -124,6 +124,7 @@ class TFWP_Docs {
 			'login'           => 'login-security',
 			'vulnerabilities' => 'vulnerabilities',
 			'activity'        => 'admin-screens',
+			'server'          => 'operations',
 			'diagnostics'     => 'troubleshooting',
 			'settings'        => 'configuration',
 		);

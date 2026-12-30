@@ -20,7 +20,7 @@ Two halves, which are useful independently:
 
 Around those two:
 
-- **Counting.** Every request the firewall turns away is counted. The status
+- **Counting.** Every request the firewall turns away is counted. The Overview
   screen and a dashboard widget show the totals, a weekly email can summarise
   them, and the Threatfeed server is told which listed addresses came back.
   See [What was blocked](docs/firewall.md#what-was-blocked).
@@ -126,7 +126,7 @@ must-use loader is a separate file and is not updated with the plugin.
 ## Documentation
 
 Once the plugin is active, the same guides are in wp-admin under
-**Threatfeed → Status → Documentation**.
+**Threatfeed → Documentation**.
 
 The guides are in [`docs/`](docs/README.md).
 
@@ -170,5 +170,5 @@ for t in tests/test-*.php; do php "$t"; done
 
 Two WordPress.org directory rules are not met on purpose, because the plugin is
 distributed from GitHub Releases rather than the directory: it carries its own
-updater, and its name contains "WP". Admin screen text is English only and not
-yet wrapped for translation.
+updater, and its name contains "WP". Admin screen text is English. Menus, headings
+and buttons can be translated; the longer explanations cannot yet.

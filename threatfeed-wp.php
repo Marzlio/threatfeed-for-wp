@@ -3,7 +3,7 @@
  * Plugin Name: Threatfeed WP
  * Plugin URI:  https://github.com/Marzlio/threatfeed-for-wp
  * Description: Blocks traffic from addresses on your Threatfeed blocklist and reports attackers back, so a detection on one site protects the rest.
- * Version:     0.3.0
+ * Version:     0.3.1
  * Requires PHP: 7.4
  * Requires at least: 5.8
  * Author:      Security Tools
@@ -18,7 +18,7 @@ if ( ! defined( 'ABSPATH' ) ) {
 	exit;
 }
 
-define( 'TFWP_VERSION', '0.3.0' );
+define( 'TFWP_VERSION', '0.3.1' );
 define( 'TFWP_FILE', __FILE__ );
 define( 'TFWP_DIR', plugin_dir_path( __FILE__ ) );
 define( 'TFWP_URL', plugin_dir_url( __FILE__ ) );
@@ -106,6 +106,12 @@ add_action( TFWP_Export::CRON_HOOK, array( 'TFWP_Export', 'cron' ) );
 add_action( 'admin_init', array( 'TFWP_Install', 'observe_version' ), 1 );
 add_action( 'tfwp_heartbeat', array( 'TFWP_Install', 'observe_version' ), 1 );
 
+add_action(
+	'init',
+	static function () {
+		load_plugin_textdomain( 'threatfeed-wp', false, dirname( plugin_basename( TFWP_FILE ) ) . '/languages' );
+	}
+);
 add_action( 'admin_menu', array( 'TFWP_Admin', 'menu' ) );
 add_action( 'admin_init', array( 'TFWP_Admin', 'init' ) );
 add_action( 'admin_enqueue_scripts', array( 'TFWP_Admin', 'assets' ) );

@@ -10,8 +10,10 @@
  *
  * Every fifteen minutes the site says it is alive and how it is doing. The
  * status is a small, flat set of numbers and flags. Nothing about visitors,
- * users or content is in it: no addresses, no usernames, no URLs beyond the
- * site's own hostname, which reports already carry.
+ * users or content is in it: no visitor addresses, no usernames, no URLs. It
+ * does say how to identify the site itself (public hostname, server address,
+ * trusted-proxy header and ranges), so that it can be allowed through a
+ * firewall without guessing.
  *
  * On Linux, when `/proc/uptime` can be read, two more fields go in: how many
  * whole seconds the host has been up, and the scope `host`. That number is the
@@ -134,11 +136,12 @@ class TFWP_Heartbeat {
 	public static function status() {
 		global $wp_version;
 
-		$sync   = TFWP_Sync::state();
-		$report = TFWP_Reporter::state();
-		$age    = TFWP_Sync::feed_age();
-		$today  = TFWP_Stats::totals( 1 );
-		$week   = TFWP_Stats::totals( 7 );
+		$sync     = TFWP_Sync::state();
+		$report   = TFWP_Reporter::state();
+		$age      = TFWP_Sync::feed_age();
+		$today    = TFWP_Stats::totals( 1 );
+		$week     = TFWP_Stats::totals( 7 );
+		$identity = self::identity();
 
 		$breakers = array();
 		foreach ( array( 'feed', 'lookup', 'report' ) as $bucket ) {
@@ -161,6 +164,7 @@ class TFWP_Heartbeat {
 			'jail_bans_7d'        => (int) $jails['jail_bans_7d'],
 			// Null when that table cannot be read. A measured empty queue stays 0.
 			'reports_queued_7d'   => $jails['reports_queued_7d'],
+			'reports_accepted_7d' => (int) ( $jails['reports_accepted_7d'] ?? 0 ),
 			'mode'                => TFWP_Settings::mode(),
 			'min_confidence'      => TFWP_Settings::min_confidence(),
 			'blocklist_rows'      => (int) $sync['rows'],
@@ -174,10 +178,14 @@ class TFWP_Heartbeat {
 			// Null when the queue cannot be read. Callers must not turn that into 0.
 			'report_queue'        => TFWP_Reporter::queue_size(),
 			'report_last_success' => (int) $report['last_success'],
-			'report_last_error'   => substr( (string) $report['last_error'], 0, 200 ),
+			'report_last_error'   => substr( self::report_error( (string) $report['last_error'] ), 0, 200 ),
 			'breakers_open'       => implode( ',', $breakers ),
 			'lookups'             => (bool) TFWP_Settings::get( 'lookup_enabled', 1 ),
 			'proxies_configured'  => ! empty( TFWP_Settings::trusted_proxies() ),
+			'site_hostname'       => $identity['site_hostname'],
+			'server_addr'         => $identity['server_addr'],
+			'proxy_header'        => $identity['proxy_header'],
+			'proxy_ranges'        => $identity['proxy_ranges'],
 			'mu_loader'           => defined( 'WPMU_PLUGIN_DIR' ) && file_exists( WPMU_PLUGIN_DIR . '/tfwp-loader.php' ),
 			'wp_cron_disabled'    => defined( 'DISABLE_WP_CRON' ) && DISABLE_WP_CRON,
 			'wp_version'          => isset( $wp_version ) ? (string) $wp_version : '',
@@ -198,6 +206,61 @@ class TFWP_Heartbeat {
 		);
 
 		return self::fit_uptime( $status, self::host_uptime() );
+	}
+
+	/**
+	 * A set-aside batch leaves the last flush looking healthy, so say it here.
+	 */
+	private static function report_error( $last ) {
+		if ( '' !== $last ) {
+			return $last;
+		}
+		$held = count( TFWP_Reporter::held() );
+		return $held ? sprintf( '%d report batch(es) held for a decision.', $held ) : '';
+	}
+
+	/**
+	 * How to recognise this site from outside: never anything about a visitor.
+	 *
+	 * The server address is the one the web server answers on. Under WP-CLI or a
+	 * system cron there is none, and the address the host's own name resolves to
+	 * stands in for it.
+	 *
+	 * @return array{site_hostname:string,server_addr:string,proxy_header:string,proxy_ranges:string}
+	 */
+	public static function identity() {
+		$server = isset( $_SERVER['SERVER_ADDR'] ) ? trim( (string) wp_unslash( $_SERVER['SERVER_ADDR'] ) ) : ''; // phpcs:ignore WordPress.Security.ValidatedSanitizedInput.InputNotSanitized -- validated as an address below.
+		if ( false === filter_var( $server, FILTER_VALIDATE_IP ) ) {
+			$name   = function_exists( 'gethostname' ) ? (string) gethostname() : '';
+			$server = '' === $name ? '' : (string) gethostbyname( $name );
+			if ( false === filter_var( $server, FILTER_VALIDATE_IP ) ) {
+				$server = '';
+			}
+		}
+
+		// Whole entries only, so a long list is shortened rather than corrupted.
+		$ranges = '';
+		foreach ( TFWP_Settings::trusted_proxies() as $range ) {
+			$range = trim( (string) $range );
+			if ( ! preg_match( '#^[0-9A-Fa-f:.]{2,45}(?:/\d{1,3})?$#D', $range ) ) {
+				continue;
+			}
+			$next = '' === $ranges ? $range : $ranges . ',' . $range;
+			if ( strlen( $next ) > 300 ) {
+				break;
+			}
+			$ranges = $next;
+		}
+
+		$host   = strtolower( (string) wp_parse_url( home_url(), PHP_URL_HOST ) );
+		$header = (string) TFWP_Settings::client_ip_header();
+
+		return array(
+			'site_hostname' => preg_match( '/^[a-z0-9._:\[\]-]{1,190}$/D', $host ) ? $host : '',
+			'server_addr'   => $server,
+			'proxy_header'  => preg_match( '/^[A-Z0-9_]{1,64}$/D', $header ) ? $header : '',
+			'proxy_ranges'  => $ranges,
+		);
 	}
 
 	/**

@@ -25,6 +25,9 @@ and hashed backup codes. Uninstalling removes it.
 
 For IPv6 the events and bans tables hold the /64, not the single address.
 
+A failed login records only whether the username exists, never what was typed:
+people type passwords into that box. Expired bans are kept for seven days.
+
 Options: `tfwp_settings`, `tfwp_sync_state`, `tfwp_report_state`,
 `tfwp_heartbeat_state`, `tfwp_report_pending_batch` (the outstanding request,
 original queue values including any local observation ID, snapshot version,
@@ -64,9 +67,9 @@ The kill switch stops all of it.
 | Live lookup | A login, XML-RPC call or REST write from an address not already known | That visitor's address | Settings → Live lookups |
 | Attacker report | When a reporting detector crosses its threshold, even in monitor mode | Site identifier, address or prefix, category and numeric evidence. Manual bans stay local. | Settings → Report attackers upstream |
 | Block counts | Every fifteen minutes, with the heartbeat | Listed address matches and counts, including monitor-mode matches | Settings → Report blocked requests |
-| Heartbeat | Every fifteen minutes | Version, mode, counters, flags and the site's hostname. On a readable Linux host, also whole seconds of host uptime and the scope `host`. Both uptime fields are omitted when they cannot be read. For compatibility the plugin targets at most 40 status fields and 4096 bytes of that map. See [Heartbeat](operations.md#heartbeat). | The `tfwp_heartbeat_enabled` filter. No separate uptime setting. |
+| Heartbeat | Every fifteen minutes | Version, mode, counters, flags, the site's hostname, the server's own address, whether trusted proxies are declared, their ranges and the forwarded header they are read from. No visitor address. On a readable Linux host, also whole seconds of host uptime and the scope `host`. Both uptime fields are omitted when they cannot be read. For compatibility the plugin targets at most 40 status fields and 4096 bytes of that map. See [Heartbeat](operations.md#heartbeat). | The `tfwp_heartbeat_enabled` filter. No separate uptime setting. |
 | Health report | Only after an administrator approves the displayed JSON | Site identifier, plugin kind, blocklist size, sync failure count, report queue size, and whether the sync is stale or verified. No addresses. | `TFWP_DIAGNOSTICS_KEYS` plus the Diagnostics buttons. Polling starts off. See [Optional health report](operations.md#optional-health-report). |
-| Vulnerability check | Daily, and after an install or update | Names and versions of WordPress and of plugins and themes that come from wordpress.org | Settings → Check for known vulnerabilities |
+| Vulnerability check | Daily, and after an install or update | The site's hostname, and the names and versions of WordPress and of every installed plugin and theme, commercial and private ones included, except those that update from somewhere else or are excluded | Settings → Check for known vulnerabilities, and Leave out of the check |
 
 Two things go to other services:
 

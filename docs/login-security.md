@@ -14,7 +14,11 @@ database and backup codes are stored as hashes.
 - Ten wrong codes lock the second step for that account for fifteen minutes.
 - Lost authenticator: `wp tfwp twofactor disable <user>`, or
   `define( 'TFWP_DISABLE_2FA', true );` in `wp-config.php` to get in and fix it.
-- The kill switch stops the code being asked for, like everything else.
+- The firewall kill switch does not stop codes being asked for. Only
+  `TFWP_DISABLE_2FA` does.
+- Switching two-factor off on a profile, or making new backup codes, needs a
+  current code: your own, or for another person's account your own if you use
+  two-factor. Nobody is made to enrol.
 
 **Login challenge.** With `TFWP_TURNSTILE_SITE_KEY` and `TFWP_TURNSTILE_SECRET`
 set, Threatfeed → Settings → *Login protection* can put a Cloudflare Turnstile challenge on the login

@@ -15,7 +15,7 @@ described there in full. Quickly:
   is the specific signal that the plugin is resolving visitors to private
   addresses — the jails reached their thresholds and refused to act, because
   banning a private address means banning your own infrastructure. While the log
-  shows this, *every jail on the site is silently useless*, and the status screen
+  shows this, *every jail on the site is silently useless*, and the Overview
   raises it as an admin notice for that reason. Add the local proxy
   (`127.0.0.1`, your container network) to `TFWP_TRUSTED_PROXIES` and set
   `TFWP_CLIENT_IP_HEADER` to the header it sends.
@@ -39,7 +39,7 @@ back on.
 If the site is in monitor mode, an empty list is usually correct: jail trips do
 not write ban rows. Look for `jail_would_ban` in the decision log to see what
 enforcement would have banned. A manual Block (`wp tfwp ban`, or the Block
-button on the status screen) still writes a row and 403s that address.
+button on the Firewall tab) still writes a row and 403s that address.
 
 ## The blocklist has no rows
 
@@ -60,15 +60,15 @@ was checked that way (an older Threatfeed server sends no count).
 
 The import also refuses to swap in a list less than half the size of the one it
 already has. That message names both numbers and says whether the download was
-complete. If the shrink is genuine, press **Accept smaller feed** on the Status
-page or run `wp tfwp sync --accept-smaller`. Changing the confidence floor in the
+complete. If the shrink is genuine, press **Accept smaller feed** under **Sync and
+reporting** or run `wp tfwp sync --accept-smaller`. Changing the confidence floor in the
 settings is recognised as a deliberate change and is not refused.
 
 ## Syncs stopped happening and lookups return "unknown"
 
 Repeated API failures open a circuit breaker per operation (feed, lookup,
 report), so an outage costs one timeout every few minutes instead of one per
-request. The Status page and `wp tfwp status` show which are paused, for how
+request. **Sync and reporting** and `wp tfwp status` show which are paused, for how
 long, and the error that caused it. It clears itself, and **Sync now** or
 `wp tfwp sync` tries straight away regardless. Every API failure fails *open*:
 an unreachable Threatfeed never blocks a visitor.
@@ -219,7 +219,7 @@ See [Optional health report](operations.md#optional-health-report).
 ## Plugin updates do not appear
 
 Updates come from the public GitHub Releases, not from this site's database and
-not from wordpress.org. Threatfeed → Status → Diagnostics → *Check for an
+not from wordpress.org. Threatfeed → Diagnostics → *Check for an
 update* skips the 12-hour cache and does not install anything. If GitHub cannot
 be reached, the last known release stays on screen.
 `define( 'TFWP_DISABLE_UPDATES', true );` stops the check. A site whose WP-Cron

@@ -48,6 +48,7 @@ class TFWP_Settings {
 		'login_challenge'       => 0,
 		'vuln_check'            => 1,
 		'vuln_email'            => 0,
+		'vuln_exclude'          => array(),
 		'allowlist'             => array(),
 		'block_message'         => 'Access denied.',
 		'jails'                 => array(),

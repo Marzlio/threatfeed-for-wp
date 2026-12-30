@@ -34,6 +34,7 @@ define( 'TFWP_API_KEY', 'your-client-api-key' );             // never a staff to
 // define( 'TFWP_MODE', 'monitor' );   // or 'enforce'; overrides the admin setting
 // define( 'TFWP_DISABLE', true );     // halt enforcement, jails, reporting, sync, heartbeat and health-report sharing
 // define( 'TFWP_DISABLE_UPDATES', true ); // stop checking GitHub Releases for plugin updates
+// define( 'TFWP_UPDATE_PUBLIC_KEY', '' );  // base64 Ed25519 key: install only signed releases
 
 // --- Trusted proxies (only when the site sits behind a CDN/load balancer) ---
 // Empty / unset means REMOTE_ADDR is the client. Never set 0.0.0.0/0.
@@ -63,10 +64,13 @@ define( 'TFWP_API_KEY', 'your-client-api-key' );             // never a staff to
 
 // --- Country rule (optional) ---
 // Where your CDN or web server states the visitor's country. Only name a header
-// your front end sets on every request; it is believed as stated.
+// your front end sets on every request.
 // Optional: the same choice is on Threatfeed -> Settings -> Country rule. Set it
 // here only to fix it where the database cannot change it.
 // define( 'TFWP_COUNTRY_HEADER', 'CF-IPCountry' );
+// The header is read only from a TFWP_TRUSTED_PROXIES address. Set this instead
+// when your own web server sets and overwrites the header.
+// define( 'TFWP_COUNTRY_HEADER_TRUSTED', true );
 
 // --- Login hardening (optional) ---
 // Cloudflare Turnstile keys make the login challenge available in the settings.

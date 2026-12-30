@@ -222,6 +222,28 @@ check( 'when GitHub refuses, the last answer is kept and the error shown', '0.1.
 check( 'and the update WordPress was offering is still offered', isset( $transients['update_plugins']->response[ $file ] ) );
 $http_fail = false;
 
+echo "== a download is checked before it is installed ==\n";
+$zip = tempnam( sys_get_temp_dir(), 'tfwp' );
+file_put_contents( $zip, 'release bytes' );
+$sum = hash( 'sha256', 'release bytes' ) . "  threatfeed-wp.zip\n";
+check( 'a matching checksum passes', '' === TFWP_Updater::verify_file( $zip, $sum ) );
+check( 'a different checksum is refused', '' !== TFWP_Updater::verify_file( $zip, hash( 'sha256', 'other' ) ) );
+check( 'something that is not a checksum is refused', '' !== TFWP_Updater::verify_file( $zip, '<html>Not found</html>' ) );
+if ( function_exists( 'sodium_crypto_sign_keypair' ) ) {
+	$pair   = sodium_crypto_sign_keypair();
+	$public = base64_encode( sodium_crypto_sign_publickey( $pair ) );
+	$sig    = base64_encode( sodium_crypto_sign_detached( $sum, sodium_crypto_sign_secretkey( $pair ) ) ) . "\n";
+	check( 'a good signature passes', '' === TFWP_Updater::verify_file( $zip, $sum, $sig, $public ) );
+	check( 'a missing signature is refused once a key is set', '' !== TFWP_Updater::verify_file( $zip, $sum, '', $public ) );
+	$other = base64_encode( sodium_crypto_sign_publickey( sodium_crypto_sign_keypair() ) );
+	check( 'a signature from another key is refused', '' !== TFWP_Updater::verify_file( $zip, $sum, $sig, $other ) );
+} else {
+	echo "SKIP  signature checks: no sodium\n";
+}
+unlink( $zip );
+check( 'a download that is not ours is left to WordPress', false === TFWP_Updater::verified_download( false, 'https://downloads.wordpress.org/plugin/x.zip', null, array( 'plugin' => $file ) ) );
+check( 'and so is another plugin from our releases', false === TFWP_Updater::verified_download( false, 'https://github.com/Marzlio/threatfeed-for-wp/releases/download/v9/threatfeed-wp.zip', null, array( 'plugin' => 'other/other.php' ) ) );
+
 echo "== changelog sections ==\n";
 $doc = "# Changelog\n\nintro\n\n## 0.2.0\n\n- two\n\n### Changed\n\n- x\n\n## 0.1.9\n\n- one\n";
 check( 'section for a version stops at the next version', "- two\n\n### Changed\n\n- x" === TFWP_Updater::section_for( $doc, '0.2.0' ) );

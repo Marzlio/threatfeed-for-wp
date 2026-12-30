@@ -26,6 +26,7 @@ for how they are protected there. A constant always overrides the screen.
 | `TFWP_MODE` | no | `'monitor'` or `'enforce'` | Pins the mode and overrides the admin setting. Anything else is read as `monitor`. Lets you drop a site back to monitoring by editing one file, with no database access. |
 | `TFWP_DISABLE` | no | truthy | Kill switch. Halts enforcement, jail recording, reporting, syncing, the heartbeat and optional health-report sharing. |
 | `TFWP_DISABLE_UPDATES` | no | truthy | Stops the plugin checking GitHub Releases for updates. |
+| `TFWP_UPDATE_PUBLIC_KEY` | no | base64 Ed25519 public key | When set, an update is installed only if the release carries a matching signature. See [Operations](operations.md). |
 | `TFWP_TRUSTED_PROXIES` | no | comma-separated string or array of addresses/CIDRs | Peers permitted to declare the client address. Empty means the socket peer *is* the client. |
 | `TFWP_CLIENT_IP_HEADER` | no | header name | The forwarded header to read, consulted only when the peer is a trusted proxy. `-` and case are normalised, so `CF-Connecting-IP` and `HTTP_CF_CONNECTING_IP` both work. |
 | `TFWP_ALLOWLIST` | no | comma-separated string or array of addresses/CIDRs | Addresses that are never blocked, merged with the list in the admin screen and not editable from it. |
@@ -36,7 +37,8 @@ for how they are protected there. A constant always overrides the screen.
 | `TFWP_CF_ACCOUNT_ID` | no | string | Cloudflare account id. Required for the Cloudflare export target. |
 | `TFWP_CF_LIST_ID` | no | string | Id of an existing Cloudflare IP list. Required for the Cloudflare export target. |
 | `TFWP_PLUGIN_DIR` | no | absolute path | Only for the [must-use loader](firewall.md#must-use-loader-optional), when the plugin does not live in `wp-content/plugins/threatfeed-wp`. |
-| `TFWP_COUNTRY_HEADER` | no | header or server variable name | Where your CDN or web server states the visitor's country as a two-letter code, for example `CF-IPCountry`. Optional: the same choice can be made on the Settings screen, and this constant overrides it. See [Country rule](country-rule.md). Only name a header your front end overwrites on every request: it is believed as stated. |
+| `TFWP_COUNTRY_HEADER` | no | header or server variable name | Where your CDN or web server states the visitor's country as a two-letter code, for example `CF-IPCountry`. Optional: the same choice can be made on the Settings screen, and this constant overrides it. See [Country rule](country-rule.md). Only name a header your front end overwrites on every request. It is read only on requests from a `TFWP_TRUSTED_PROXIES` address, unless `TFWP_COUNTRY_HEADER_TRUSTED` is set. |
+| `TFWP_COUNTRY_HEADER_TRUSTED` | no | truthy | Believe the country header from any connecting address. Only for a site where the web server itself sets the header and overwrites whatever the visitor sent. Otherwise declare `TFWP_TRUSTED_PROXIES`. |
 | `TFWP_TURNSTILE_SITE_KEY` | no | string | Cloudflare Turnstile site key. With the secret, makes the login challenge available. |
 | `TFWP_TURNSTILE_SECRET` | no | string | Cloudflare Turnstile secret key. |
 | `TFWP_DISABLE_2FA` | no | truthy | Stops asking for two-factor codes. The way back in when an authenticator is lost and no backup code is left. |
@@ -102,12 +104,13 @@ scheduled event.
 
 | Setting | Default | Recommended | What it does |
 |---|---|---|---|
-| Weekly summary email | Off | On | One email a week: how many requests were blocked, from how many addresses, and anything that needs attention. Switch it on for any site you do not open the Status screen of every week. It is how a stalled sync gets noticed. |
-| Check for known vulnerabilities | On | On | Once a day, asks the server whether the installed WordPress version, plugins or themes have a published vulnerability. Sends names and versions only. An outdated plugin is the usual way a WordPress site is broken into. |
-| Email me about new vulnerabilities | Off | On | Sends one email when something installed is found to have a known vulnerability. Otherwise a finding waits until somebody opens the Status screen. |
+| Weekly summary email | Off | On | One email a week: how many requests were blocked, from how many addresses, and anything that needs attention. Switch it on for any site you do not open the Overview of every week. It is how a stalled sync gets noticed. |
+| Check for known vulnerabilities | On | On | Once a day, asks the server whether the installed WordPress version, plugins or themes have a published vulnerability. Sends the hostname and the name and version of each plugin and theme, commercial ones included. An outdated plugin is the usual way a WordPress site is broken into. |
+| Leave out of the check | None | Only ones whose names must stay here | Folder names of plugins and themes that are neither sent to the server nor checked, one per line. A vulnerability in a plugin on this list is never reported to you. |
+| Email me about new vulnerabilities | Off | On | Sends one email when something installed is found to have a known vulnerability. Otherwise a finding waits until somebody opens the Overview. |
 | Send emails to | Site administrator address | A mailbox somebody reads | Who receives the weekly summary and the vulnerability email. Addresses separated by commas. Left empty, the emails go to the site administrator address, which on many sites nobody reads. |
-| Decision log size | 5000 | 5000 | How many rows the activity log keeps before the oldest are removed. Daily totals are kept for over a year whatever this is. Raise it, to 20000 for example, if the log on a busy site covers less than a day. |
-| Keep jail hits for | 7 days | 7 days | How many days of jail hits the Status screen can show. The jails themselves only look at the last few minutes. It only changes how far back you can look. Longer makes the table larger. |
+| Activity log size | 5000 | 5000 | How many rows the activity log keeps before the oldest are removed. Daily totals are kept for over a year whatever this is. Raise it, to 20000 for example, if the log on a busy site covers less than a day. |
+| Keep jail hits for | 7 days | 7 days | How many days of jail hits the admin screens can show. The jails themselves only look at the last few minutes. It only changes how far back you can look. Longer makes the table larger. |
 
 The daily check is described in [Known vulnerabilities](vulnerabilities.md).
 
@@ -115,7 +118,7 @@ The daily check is described in [Known vulnerabilities](vulnerabilities.md).
 
 | Setting | Default | Recommended | What it does |
 |---|---|---|---|
-| Never blocked | Your address at activation | Your fixed addresses only | Addresses and ranges that pass every check, whatever the blocklist, the jails or the country rule say. One address or CIDR per line. Add the office address you manage the site from and services that must always get through, such as an uptime monitor. Keep it short: an address on this list skips every check. |
+| Never blocked | Your address at activation, unless it may be a proxy | Your fixed addresses only | Addresses and ranges that pass every check, whatever the blocklist, the jails or the country rule say. One address or CIDR per line. Add the office address you manage the site from and services that must always get through, such as an uptime monitor. Keep it short: an address on this list skips every check. |
 
 Checked before everything else, including on `wp-login.php`. Addresses in
 `TFWP_ALLOWLIST` are added to this list and cannot be edited on the screen.
@@ -140,8 +143,8 @@ profile. The challenge does nothing until `TFWP_TURNSTILE_SITE_KEY` and
 | List in use | Block list | Block list | Which of the two country lists the rule uses. With the block list, the countries on it are turned away and everyone else is let in. With the allow list, only the countries on it are let in and every other country is turned away. Both lists are kept; only one is used. Choose the allow list when every user is in a few known countries: it stops attacks from everywhere else at once, but anyone travelling is refused until their country is added. |
 | Block list | Empty | Only countries nobody signs in from | The countries that are turned away while the block list is in use. Start typing a name or a two-letter code to find a country. Empty means nobody is turned away. List a country only when you are sure no user, customer or colleague connects from it, including when travelling. Your own country is refused when you save. |
 | Allow list | Empty | Every country your users are in | The only countries that are let in while the allow list is in use. Start typing a name or a two-letter code to find a country. Empty means the rule is off, never that nobody is let in. Include everywhere your users, customers and colleagues connect from, including when travelling. Your own country is added when you save. |
-| Country not known | Off | Off | Turns away a visitor whose country is not known. Only applies while the allow list is in use, and needs Cloudflare or your web server as the source. Switched on, nobody gets in without a stated country, which is the strictest rule. It also means that if the country stops arriving, every visitor is refused until you fix it or use the kill switch. |
-| Where the country comes from | Threatfeed server | Cloudflare if the site is behind it | What tells the plugin which country a visitor is in: the Threatfeed server, Cloudflare, or a GeoIP module on your web server. Choose Cloudflare or your web server only when it reads "Seen on this request" and visitors cannot reach the site any other way. Otherwise keep Threatfeed server, which needs no setup. |
+| Country not known | Off | Off | Turns away a visitor whose country is not known. Only applies while the allow list is in use, and needs Cloudflare or your web server as the source, with your proxy listed if the country comes in a header. Switched on, nobody gets in without a stated country, which is the strictest rule. It also means that if the country stops arriving, every visitor is refused until you fix it or use the kill switch. |
+| Where the country comes from | Threatfeed server | Cloudflare if the site is behind it | What tells the plugin which country a visitor is in: the Threatfeed server, Cloudflare, or a GeoIP module on your web server. Choose Cloudflare or your web server only when it reads "Seen on this request". A header is only believed from a proxy listed in TFWP_TRUSTED_PROXIES. Otherwise keep Threatfeed server, which needs no setup. |
 | Applies to | Logins, XML-RPC and REST writes only | Logins, XML-RPC and REST writes only | Whether the country rule covers only logins, XML-RPC and REST writes, or every request to the site. That stops login attacks and still lets people in those countries read the site. Every request also turns away readers and customers there, and needs Cloudflare or your web server as the source. |
 
 The **Block list** and the **Allow list** are kept separately, and **List in

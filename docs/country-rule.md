@@ -33,7 +33,7 @@ Under **Threatfeed → Settings → Country rule**:
 5. **Applies to.** The login paths only (logins, XML-RPC and REST writes), or
    every request.
 
-The current state is shown on **Threatfeed → Status → Firewall**, under Rules.
+The current state is shown on the **Firewall** tab, under Rules.
 
 ## Where the country comes from
 
@@ -70,7 +70,9 @@ country, and the plugin compares it with your list.
 
 1. In the Cloudflare dashboard, confirm the site is proxied (orange cloud) and
    that **IP Geolocation** is on. It is on by default.
-2. Make sure the plugin sees real visitor addresses, not Cloudflare's. See the
+2. Make sure the plugin sees real visitor addresses, not Cloudflare's, and that
+   Cloudflare's ranges are in `TFWP_TRUSTED_PROXIES`. The header is ignored
+   without that. See the
    [Cloudflare example](proxies.md#worked-example-behind-cloudflare).
 3. On the Settings screen, choose **Cloudflare**. It should read *Seen on this
    request* with your own country.
@@ -149,7 +151,7 @@ a file that the database cannot override.
 2. Try to add your own country to the list and save. It is refused, and the
    message names the country. That proves the country is arriving and being
    read.
-3. Test an address from a listed country under **Status → Firewall → Test an
+3. Test an address from a listed country under **Firewall → Test an
    address**. For Cloudflare and web server sources the tester can only judge
    the country of the address making the current request, so the real proof is
    the activity log: blocked requests show `Country rule: XX` as the reason.
@@ -230,17 +232,22 @@ in as an administrator.
 
 ## Why the origin must be closed
 
-With Cloudflare or a header from your web server, the plugin believes the
-country as stated. That is safe only if every request really comes through the
-front end that sets it.
+Anyone who can reach the server directly can send `CF-IPCountry: ZA` by hand.
+So a country that arrives in a request header is only believed when the
+connection comes from a proxy listed in `TFWP_TRUSTED_PROXIES`. From anywhere
+else it is ignored and the visitor's country is not known. A server variable
+set by nginx or Apache cannot be sent by a visitor and is read as it is.
 
-If the origin server can be reached directly, a visitor can skip Cloudflare,
-send `CF-IPCountry: ZA` by hand, and step round the rule. They cannot use this
-to get anyone else blocked: the worst outcome is that the rule does not apply
-to them.
+If your web server has already replaced the proxy's address with the visitor's
+(Apache `mod_remoteip`, nginx `real_ip`), PHP never sees the proxy. Where that
+server only lets the proxy set the header, say so in `wp-config.php`:
 
-Closing the origin to everything but Cloudflare's address ranges removes the
-problem. A server variable set by nginx or Apache does not have it at all.
+```php
+define( 'TFWP_COUNTRY_HEADER_TRUSTED', true );
+```
+
+Closing the origin to everything but your proxy's address ranges is still worth
+doing: it stops a direct visitor going round the proxy's other protections.
 
 ## Choosing countries
 
@@ -256,7 +263,7 @@ problem. A server variable set by nginx or Apache does not have it at all.
 
 ## Troubleshooting
 
-**The rule is on but nothing is blocked.** Look at Status → Firewall. If it
+**The rule is on but nothing is blocked.** Look at the Firewall tab. If it
 says the request carried no country, the source is not arriving: the site is
 not proxied through Cloudflare, the web server is not setting the variable, or
 the name on the Settings screen does not match the one in the web server

@@ -31,6 +31,12 @@ class TFWP_Updater {
 	const API_TIMEOUT = 15;
 
 	/**
+	 * Base64 Ed25519 public key releases are signed with. Empty until the owner
+	 * makes a key pair offline; the checksum is checked either way.
+	 */
+	const SIGNING_KEY = '';
+
+	/**
 	 * Release fetched during this request, so the hostname filter and pre_set
 	 * share one GitHub round trip.
 	 *
@@ -59,6 +65,115 @@ class TFWP_Updater {
 		add_filter( 'site_transient_update_plugins', array( __CLASS__, 'inject_on_read' ) );
 		add_filter( 'plugins_api', array( __CLASS__, 'information' ), 10, 3 );
 		add_filter( 'upgrader_source_selection', array( __CLASS__, 'fix_source_dir' ), 10, 4 );
+		add_filter( 'upgrader_pre_download', array( __CLASS__, 'verified_download' ), 10, 4 );
+	}
+
+	/**
+	 * Download this plugin's own update and check it before WordPress unpacks
+	 * it.
+	 *
+	 * Every release carries threatfeed-wp.zip.sha256. A download that does not
+	 * match, or a release without that file, is not installed. When a signing
+	 * key is configured (SIGNING_KEY, or TFWP_UPDATE_PUBLIC_KEY) the release
+	 * must also carry threatfeed-wp.zip.sig, an Ed25519 signature of the
+	 * checksum file made offline with the matching private key.
+	 *
+	 * @param mixed       $reply      Already handled when not false.
+	 * @param string      $package    Where the update is to be fetched from.
+	 * @param WP_Upgrader $upgrader
+	 * @param array       $hook_extra
+	 * @return mixed The path of the checked file, a WP_Error, or $reply.
+	 */
+	public static function verified_download( $reply, $package, $upgrader = null, $hook_extra = array() ) {
+		unset( $upgrader );
+		$ours = 'https://github.com/' . self::REPO . '/releases/download/';
+		if ( false !== $reply || ! is_string( $package ) || 0 !== strpos( $package, $ours )
+			|| ! isset( $hook_extra['plugin'] ) || plugin_basename( TFWP_FILE ) !== $hook_extra['plugin'] ) {
+			return $reply;
+		}
+
+		$checksum = self::release_file( $package . '.sha256' );
+		if ( null === $checksum ) {
+			return new WP_Error( 'tfwp_update_checksum', 'The checksum file for this Threatfeed WP release could not be downloaded, so the update was not installed.' );
+		}
+
+		$key       = self::signing_key();
+		$signature = '';
+		if ( '' !== $key ) {
+			$signature = self::release_file( $package . '.sig' );
+			if ( null === $signature ) {
+				return new WP_Error( 'tfwp_update_signature', 'The signature of this Threatfeed WP release could not be downloaded, so the update was not installed.' );
+			}
+		}
+
+		$file = download_url( $package, 300 );
+		if ( is_wp_error( $file ) ) {
+			return $file;
+		}
+
+		$problem = self::verify_file( $file, $checksum, $signature, $key );
+		if ( '' !== $problem ) {
+			wp_delete_file( $file );
+			return new WP_Error( 'tfwp_update_verify', $problem );
+		}
+
+		return $file;
+	}
+
+	/**
+	 * Why a downloaded release is not to be installed, or '' when it is.
+	 *
+	 * @param string $file       The downloaded zip.
+	 * @param string $checksum   Body of the .sha256 file, as published.
+	 * @param string $signature  Body of the .sig file: base64. Unused without a key.
+	 * @param string $public_key Base64 Ed25519 public key, or ''.
+	 * @return string
+	 */
+	public static function verify_file( $file, $checksum, $signature = '', $public_key = '' ) {
+		if ( ! preg_match( '/^([0-9a-fA-F]{64})(\s|$)/', trim( (string) $checksum ), $m ) ) {
+			return 'The release checksum file is not a SHA-256 checksum, so the update was not installed.';
+		}
+		$actual = is_readable( $file ) ? hash_file( 'sha256', $file ) : false;
+		if ( false === $actual || ! hash_equals( strtolower( $m[1] ), $actual ) ) {
+			return 'The downloaded update does not match the release checksum, so it was not installed.';
+		}
+		if ( '' === $public_key ) {
+			return '';
+		}
+
+		$key = base64_decode( $public_key, true ); // phpcs:ignore WordPress.PHP.DiscouragedPHPFunctions
+		$sig = base64_decode( trim( (string) $signature ), true ); // phpcs:ignore WordPress.PHP.DiscouragedPHPFunctions
+		if ( ! is_string( $key ) || 32 !== strlen( $key ) || ! is_string( $sig ) || 64 !== strlen( $sig )
+			|| ! function_exists( 'sodium_crypto_sign_verify_detached' )
+			|| ! sodium_crypto_sign_verify_detached( $sig, (string) $checksum, $key ) ) {
+			return 'The release signature does not verify, so the update was not installed.';
+		}
+		return '';
+	}
+
+	private static function signing_key() {
+		if ( defined( 'TFWP_UPDATE_PUBLIC_KEY' ) && TFWP_UPDATE_PUBLIC_KEY ) {
+			return trim( (string) TFWP_UPDATE_PUBLIC_KEY );
+		}
+		return self::SIGNING_KEY;
+	}
+
+	/**
+	 * A small text file published beside the zip, or null.
+	 */
+	private static function release_file( $url ) {
+		$response = wp_safe_remote_get(
+			$url,
+			array(
+				'timeout'             => self::API_TIMEOUT,
+				'user-agent'          => 'threatfeed-wp/' . TFWP_VERSION,
+				'limit_response_size' => 1024,
+			)
+		);
+		if ( is_wp_error( $response ) || 200 !== (int) wp_remote_retrieve_response_code( $response ) ) {
+			return null;
+		}
+		return (string) wp_remote_retrieve_body( $response );
 	}
 
 	/**
@@ -369,7 +484,7 @@ class TFWP_Updater {
 		return '<ol>'
 			. '<li>Add the server address and client token to <code>wp-config.php</code>, as shown in <code>wp-config.sample.php</code>.</li>'
 			. '<li>Activate the plugin. It starts in monitor mode and blocks nothing yet.</li>'
-			. '<li>Open Threatfeed → Status and confirm the blocklist has synced and that the address it shows for you is correct.</li>'
+			. '<li>Open Threatfeed → Overview and confirm the blocklist has synced and that the address it shows for you is correct.</li>'
 			. '<li>Read the decision log for a few days, allowlist anything that should not be blocked, then switch to enforce.</li>'
 			. '</ol>'
 			. '<p>The README on the plugin homepage covers proxies, cron and troubleshooting in full.</p>';

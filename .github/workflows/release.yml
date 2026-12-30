@@ -9,10 +9,38 @@ permissions:
   contents: write
 
 jobs:
+  # A release is not built from code that does not parse or fails its tests.
+  test:
+    name: PHP ${{ matrix.php }}
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        php: ["7.4", "8.4"]
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+
+      - uses: shivammathur/setup-php@c91f2a269170e088f7ac26baf75b2ed61772ce8a # 2.41.0
+        with:
+          php-version: ${{ matrix.php }}
+          coverage: none
+          tools: none
+
+      - name: Syntax check and unit tests
+        run: |
+          set -e
+          while IFS= read -r -d '' file; do
+            php -l "$file" > /dev/null
+          done < <(find . -name '*.php' -not -path './.git/*' -print0)
+          for test in tests/test-*.php; do
+            php "$test"
+          done
+          php tests/test-country.php locked
+
   release:
+    needs: test
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
 
       - name: Check version matches the tag
         run: |
@@ -51,10 +79,15 @@ jobs:
           mkdir -p dist
           (cd "$STAGE" && zip -r "$GITHUB_WORKSPACE/dist/threatfeed-wp.zip" threatfeed-wp)
           unzip -l dist/threatfeed-wp.zip | head
+          # Sites refuse an update whose zip does not match this.
+          (cd dist && sha256sum threatfeed-wp.zip > threatfeed-wp.zip.sha256)
+          cat dist/threatfeed-wp.zip.sha256
 
       - name: Create GitHub Release
-        uses: softprops/action-gh-release@v2
+        uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65 # v2.6.2
         with:
-          files: dist/threatfeed-wp.zip
+          files: |
+            dist/threatfeed-wp.zip
+            dist/threatfeed-wp.zip.sha256
           body_path: ${{ runner.temp }}/notes.md
           fail_on_unmatched_files: true

@@ -20,14 +20,29 @@ class TFWP_Store {
 
 	const COUNT_CACHE = 'tfwp_blocklist_count';
 
+	/**
+	 * Set once the live table holds no overlapping ranges, which is what allows
+	 * the one-row lookup below. Autoloaded, so reading it costs no query.
+	 */
+	const MERGED_OPTION = 'tfwp_blocklist_merged';
+
+	/** Rows read per step while merging the staging table. */
+	const MERGE_PAGE = 5000;
+
 	/** @var array<string,bool> */
 	private static $blocked = array();
 
 	/**
 	 * Is this address inside any listed range?
 	 *
-	 * One range query answers both single addresses and CIDRs because the import
-	 * expands everything into start/end bounds.
+	 * The import expands addresses and CIDRs into start/end bounds and merges
+	 * any that overlap. The only range that can then hold an address is the one
+	 * with the nearest start at or below it, so one index row is read and its end
+	 * checked here. A query with both bounds in the WHERE clause reads every
+	 * range below the address: hundreds of thousands of rows on a high address.
+	 *
+	 * A list imported before the merge existed may still overlap, and is searched
+	 * the old way until the next import replaces it.
 	 *
 	 * @param string $ip
 	 * @return bool
@@ -48,17 +63,28 @@ class TFWP_Store {
 		$hex   = bin2hex( $bin );
 
 		$suppress = $wpdb->suppress_errors( true );
-		$hit      = $wpdb->get_var(
-			$wpdb->prepare(
-				"SELECT 1 FROM {$table} WHERE ip_start <= UNHEX(%s) AND ip_end >= UNHEX(%s) LIMIT 1", // phpcs:ignore WordPress.DB.PreparedSQL
-				$hex,
-				$hex
-			)
-		); // phpcs:ignore WordPress.DB.DirectDatabaseQuery
+		if ( get_option( self::MERGED_OPTION ) ) {
+			$end = $wpdb->get_var(
+				$wpdb->prepare(
+					"SELECT HEX(ip_end) FROM {$table} WHERE ip_start <= UNHEX(%s) ORDER BY ip_start DESC LIMIT 1", // phpcs:ignore WordPress.DB.PreparedSQL
+					$hex
+				)
+			); // phpcs:ignore WordPress.DB.DirectDatabaseQuery
+			// Both sides are 32 hex digits, so text order is byte order.
+			$hit = ( null !== $end && strcasecmp( (string) $end, $hex ) >= 0 );
+		} else {
+			$hit = null !== $wpdb->get_var(
+				$wpdb->prepare(
+					"SELECT 1 FROM {$table} WHERE ip_start <= UNHEX(%s) AND ip_end >= UNHEX(%s) LIMIT 1", // phpcs:ignore WordPress.DB.PreparedSQL
+					$hex,
+					$hex
+				)
+			); // phpcs:ignore WordPress.DB.DirectDatabaseQuery
+		}
 		$wpdb->suppress_errors( $suppress );
 
-		self::$blocked[ $ip ] = ( null !== $hit );
-		return self::$blocked[ $ip ];
+		self::$blocked[ $ip ] = $hit;
+		return $hit;
 	}
 
 	/**
@@ -222,6 +248,100 @@ class TFWP_Store {
 		}
 
 		return count( $values );
+	}
+
+	/**
+	 * Merge overlapping ranges in the staging table, including repeats.
+	 *
+	 * The table is walked in (start, end) order a page at a time, so memory stays
+	 * flat however long the list is. Ranges that only touch are left alone.
+	 *
+	 * @param callable|null $keepalive Called after each page; returning false
+	 *                                 abandons the merge.
+	 * @return int|false Rows removed, or false when the list could not be merged
+	 *                   and so must not be swapped in.
+	 */
+	public static function merge_import( $keepalive = null ) {
+		global $wpdb;
+
+		$import  = TFWP_Install::table( 'blocklist_import' );
+		$open    = null; // The range being grown: id, end, grown.
+		$cursor  = null; // Last row read: start, end, id.
+		$removed = 0;
+
+		do {
+			if ( null === $cursor ) {
+				$sql = $wpdb->prepare( "SELECT id, HEX(ip_start) AS s, HEX(ip_end) AS e FROM {$import} ORDER BY ip_start, ip_end, id LIMIT %d", self::MERGE_PAGE ); // phpcs:ignore WordPress.DB.PreparedSQL
+			} else {
+				$sql = $wpdb->prepare(
+					"SELECT id, HEX(ip_start) AS s, HEX(ip_end) AS e FROM {$import} WHERE ip_start >= UNHEX(%s) AND (ip_start > UNHEX(%s) OR ip_end > UNHEX(%s) OR (ip_end = UNHEX(%s) AND id > %d)) ORDER BY ip_start, ip_end, id LIMIT %d", // phpcs:ignore WordPress.DB.PreparedSQL
+					$cursor[0],
+					$cursor[0],
+					$cursor[1],
+					$cursor[1],
+					$cursor[2],
+					self::MERGE_PAGE
+				);
+			}
+
+			$page = $wpdb->get_results( $sql, ARRAY_A ); // phpcs:ignore WordPress.DB
+			if ( ! is_array( $page ) || ! empty( $wpdb->last_error ) ) {
+				return false;
+			}
+
+			$read     = count( $page );
+			$absorbed = array();
+			foreach ( $page as $row ) {
+				$cursor = array( $row['s'], $row['e'], (int) $row['id'] );
+
+				if ( null !== $open && strcmp( $row['s'], $open['end'] ) <= 0 ) {
+					$absorbed[] = (int) $row['id'];
+					if ( strcmp( $row['e'], $open['end'] ) > 0 ) {
+						$open['end']   = $row['e'];
+						$open['grown'] = true;
+					}
+					continue;
+				}
+
+				// A row that starts past the open range closes it. Its own start
+				// is behind the cursor by now, so changing its end cannot make a
+				// later page read it again.
+				if ( ! self::close_range( $import, $open ) ) {
+					return false;
+				}
+				$open = array(
+					'id'    => (int) $row['id'],
+					'end'   => $row['e'],
+					'grown' => false,
+				);
+			}
+
+			foreach ( array_chunk( $absorbed, 1000 ) as $ids ) {
+				$marks   = implode( ',', array_fill( 0, count( $ids ), '%d' ) );
+				$deleted = $wpdb->query( $wpdb->prepare( "DELETE FROM {$import} WHERE id IN ({$marks})", $ids ) ); // phpcs:ignore WordPress.DB
+				if ( false === $deleted ) {
+					return false;
+				}
+				$removed += count( $ids );
+			}
+
+			if ( null !== $keepalive && false === call_user_func( $keepalive ) ) {
+				return false;
+			}
+		} while ( self::MERGE_PAGE === $read );
+
+		return self::close_range( $import, $open ) ? $removed : false;
+	}
+
+	/** Write the new end of a range that absorbed longer neighbours. */
+	private static function close_range( $import, $open ) {
+		global $wpdb;
+
+		if ( null === $open || ! $open['grown'] ) {
+			return true;
+		}
+
+		return false !== $wpdb->query( $wpdb->prepare( "UPDATE {$import} SET ip_end = UNHEX(%s) WHERE id = %d", $open['end'], $open['id'] ) ); // phpcs:ignore WordPress.DB
 	}
 
 	/**

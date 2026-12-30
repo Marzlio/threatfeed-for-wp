@@ -3,7 +3,7 @@ Tags: security, firewall, blocklist, two-factor, login security
 Requires at least: 5.8
 Tested up to: 7.1
 Requires PHP: 7.4
-Stable tag: 0.3.0
+Stable tag: 0.3.1
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -28,7 +28,7 @@ The plugin starts in monitor mode, where it records what automatic protection wo
 
 A Threatfeed server and a client API key are required. The plugin does nothing useful without them.
 
-Every guide is available inside wp-admin under Threatfeed → Status → Documentation, and in the `docs` folder of the plugin.
+Every guide is available inside wp-admin under Threatfeed → Documentation, and in the `docs` folder of the plugin.
 
 == Installation ==
 
@@ -46,7 +46,7 @@ Every guide is available inside wp-admin under Threatfeed → Status → Documen
 
 = Where is the documentation? =
 
-In wp-admin under Threatfeed → Status → Documentation. Each tab and the Settings screen also link to the guide that explains them. The guides ship with the plugin, so they match the version you run.
+In wp-admin under Threatfeed → Documentation. Each tab and the Settings screen also link to the guide that explains them. The guides ship with the plugin, so they match the version you run.
 
 = How do I switch everything off quickly? =
 
@@ -111,6 +111,9 @@ Stop polling to discard pending requests. Remove the key and revoke it in the po
 Unsupported endpoints back off for a day. Existing heartbeat, protection and local downloads remain independent.
 
 == Changelog ==
+
+= 0.3.1 =
+A country header is now read only from a declared trusted proxy. The kill switch no longer switches two-factor codes off, and disabling two-factor takes a current code. The heartbeat includes the site's hostname, server address and proxy setup, never visitor addresses. Blocklist lookups are faster, a stuck report batch no longer stops newer reports, and updates must match their published checksum. See CHANGELOG.md for the full list.
 
 = 0.3.0 =
 Daily UTC totals are a separate opt-in for provisioned sites. They stay off until an administrator enables them, and they do not activate community reporting.
@@ -181,9 +184,12 @@ Download diagnostics now includes up to 32 recent feed checks and 32 report batc
 = 0.2.0 =
 * Block counts and chart, two-factor login codes, known-vulnerability check, country rule, rate limit, login challenge, weekly summary email and multisite support.
 
-The full notes for every version are in CHANGELOG.md and under Threatfeed → Status → Documentation → Changelog.
+The full notes for every version are in CHANGELOG.md and under Threatfeed → Documentation → Changelog.
 
 == Upgrade Notice ==
+
+= 0.3.1 =
+If you use a country header, list your proxy in TFWP_TRUSTED_PROXIES or the header is ignored. The kill switch no longer switches two-factor codes off. The heartbeat now identifies this site by hostname and server address.
 
 = 0.3.0 =
 Check pending reports before upgrading. Older batches without a saved request still require review. If the report queue cannot be read, it is shown as unavailable rather than zero. Wait for pending batches to close before any downgrade. Protection settings stay unchanged. Daily UTC totals stay off unless this site was provisioned and an administrator enables them.

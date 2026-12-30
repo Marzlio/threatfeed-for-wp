@@ -68,7 +68,7 @@ What to know before ticking a group:
 
 Every request the firewall turns away, or in monitor mode would have, is
 counted: per day and per reason (shared blocklist, live lookup, local ban,
-country rule, rate limit, crawler rule), and per address. **Threatfeed → Status** opens with
+country rule, rate limit, crawler rule), and per address. **Threatfeed → Overview** opens with
 the totals, a 30-day chart and the addresses that came back most; the same
 figures are on the WordPress dashboard. `wp tfwp blocks` prints them.
 
@@ -113,9 +113,10 @@ hour.
 
 Two things it cannot do. It cannot take back a list already pushed to nginx or
 Cloudflare, which keep denying it until you remove it there. And because the
-heartbeat stops, the Threatfeed server shows the site as silent.
+heartbeat stops, the Threatfeed server shows the site as silent. Two-factor
+login codes are still asked for: they have their own switch, `TFWP_DISABLE_2FA`.
 
-The exact path is shown by `wp tfwp status` and on the status screen, because
+The exact path is shown by `wp tfwp status` and on the Overview, because
 `WP_CONTENT_DIR` is not always where you would guess.
 
 ## Must-use loader (optional)

@@ -27,7 +27,16 @@ class TFWP_Install {
 	}
 
 	const DB_VERSION_OPTION = 'tfwp_db_version';
-	const DB_VERSION        = 5;
+	const DB_VERSION        = 6;
+
+	/** Set when activation could not safely allowlist the administrator. */
+	const UNSEEDED_OPTION = 'tfwp_allowlist_unseeded';
+
+	/** Headers a proxy or CDN adds. Any of them means REMOTE_ADDR may be the proxy. */
+	const FORWARDED_HEADERS = array( 'HTTP_X_FORWARDED_FOR', 'HTTP_X_FORWARDED', 'HTTP_FORWARDED', 'HTTP_X_REAL_IP', 'HTTP_CF_CONNECTING_IP', 'HTTP_TRUE_CLIENT_IP', 'HTTP_FASTLY_CLIENT_IP', 'HTTP_X_SUCURI_CLIENTIP', 'HTTP_INCAP_CLIENT_IP', 'HTTP_X_CLUSTER_CLIENT_IP', 'HTTP_VIA' );
+
+	/** How long an expired ban stays on the list. */
+	const EXPIRED_BAN_DAYS = 7;
 
 	/**
 	 * Cron hooks, with the schedule each one runs on.
@@ -156,12 +165,60 @@ class TFWP_Install {
 	 * Tables, the installer's own address, the schedule: one site's setup.
 	 */
 	public static function provision() {
+		$from = (int) get_option( self::DB_VERSION_OPTION, 0 );
+
 		self::create_tables();
 		self::seed_admin_allowlist();
 		self::schedule_events();
 
 		if ( self::schema_ready() ) {
+			// Reactivating after replacing the files skips maybe_upgrade(), which
+			// only looks at the version number this is about to write.
+			self::upgrade_data( $from );
 			update_option( self::DB_VERSION_OPTION, self::DB_VERSION, false );
+		}
+	}
+
+	/**
+	 * One-off changes to stored rows when coming from an older version.
+	 *
+	 * @param int $from Schema version before this run; 0 for a new install.
+	 */
+	private static function upgrade_data( $from ) {
+		global $wpdb;
+
+		if ( $from < 1 || $from >= 6 ) {
+			return;
+		}
+
+		// The stored list may hold overlapping ranges, so it is read the old way
+		// until it has been imported again. Forgetting the ETag makes the next
+		// sync do that even though the feed itself has not changed.
+		delete_option( 'tfwp_blocklist_merged' );
+		$sync = get_option( 'tfwp_sync_state', array() );
+		if ( is_array( $sync ) && ! empty( $sync['etag'] ) ) {
+			$sync['etag'] = '';
+			update_option( 'tfwp_sync_state', $sync, false );
+		}
+		if ( ! wp_next_scheduled( 'tfwp_sync', array( 'upgrade' ) ) ) {
+			wp_schedule_single_event( time() + wp_rand( 60, 600 ), 'tfwp_sync', array( 'upgrade' ) );
+		}
+
+		// Earlier versions stored the username that was tried, which is sometimes
+		// a password typed into the wrong box.
+		$events = self::table( 'events' );
+		$wpdb->query( "UPDATE {$events} SET context = 'user=redacted' WHERE jail = 'login_fail' AND context LIKE 'user=%'" ); // phpcs:ignore WordPress.DB
+		foreach ( array( self::table( 'bans' ), self::table( 'log' ) ) as $table ) {
+			$wpdb->query( "UPDATE {$table} SET reason = CONCAT(SUBSTRING_INDEX(reason, '[user=', 1), '[user=redacted]') WHERE reason LIKE '%[user=%'" ); // phpcs:ignore WordPress.DB
+		}
+		$fallback = get_option( 'tfwp_decision_log', array() );
+		if ( is_array( $fallback ) && $fallback ) {
+			foreach ( $fallback as $index => $entry ) {
+				if ( is_array( $entry ) && isset( $entry['reason'] ) ) {
+					$fallback[ $index ]['reason'] = preg_replace( '/\[user=.*$/s', '[user=redacted]', (string) $entry['reason'] );
+				}
+			}
+			update_option( 'tfwp_decision_log', $fallback, false );
 		}
 	}
 
@@ -180,32 +237,42 @@ class TFWP_Install {
 	 * Run something once inside each site of the network.
 	 *
 	 * @param callable $callback
+	 * @param bool     $all      Every site, a page at a time, not only the first
+	 *                           batch. For work a site cannot do for itself later.
 	 */
-	public static function each_site( $callback ) {
+	public static function each_site( $callback, $all = false ) {
 		if ( ! function_exists( 'get_sites' ) ) {
 			call_user_func( $callback );
 			return;
 		}
 
-		$ids = get_sites(
-			array(
-				'fields' => 'ids',
-				'number' => self::NETWORK_BATCH,
-			)
-		);
+		$offset = 0;
+		do {
+			$ids = (array) get_sites(
+				array(
+					'fields'  => 'ids',
+					'number'  => self::NETWORK_BATCH,
+					'offset'  => $offset,
+					'orderby' => 'id',
+				)
+			);
 
-		foreach ( (array) $ids as $id ) {
-			switch_to_blog( (int) $id );
-			// Settings are cached per request and belong to the site they were
-			// read on.
-			TFWP_Settings::flush();
-			try {
-				call_user_func( $callback );
-			} finally {
-				restore_current_blog();
+			foreach ( $ids as $id ) {
+				switch_to_blog( (int) $id );
+				// Settings are cached per request and belong to the site they were
+				// read on.
 				TFWP_Settings::flush();
+				try {
+					call_user_func( $callback );
+				} finally {
+					restore_current_blog();
+					TFWP_Settings::flush();
+				}
 			}
-		}
+
+			$offset += self::NETWORK_BATCH;
+			$found   = count( $ids );
+		} while ( $all && self::NETWORK_BATCH === $found );
 	}
 
 	/**
@@ -304,7 +371,7 @@ class TFWP_Install {
 	 */
 	public static function deactivate( $network_wide = false ) {
 		if ( $network_wide && function_exists( 'is_multisite' ) && is_multisite() ) {
-			self::each_site( array( __CLASS__, 'clear_events' ) );
+			self::each_site( array( __CLASS__, 'clear_events' ), true );
 			return;
 		}
 		self::clear_events();
@@ -328,10 +395,12 @@ class TFWP_Install {
 			return;
 		}
 
+		$from = (int) get_option( self::DB_VERSION_OPTION, 0 );
 		self::create_tables();
 		self::schedule_events();
 
 		if ( self::schema_ready() ) {
+			self::upgrade_data( $from );
 			update_option( self::DB_VERSION_OPTION, self::DB_VERSION, false );
 			delete_transient( 'tfwp_schema_retry' );
 		} else {
@@ -528,10 +597,19 @@ class TFWP_Install {
 	 * resolved to something already on the feed. Seeding at activation means the
 	 * one address we know belongs to an administrator is safe before enforcement
 	 * is ever switched on.
+	 *
+	 * Only an address that is certainly a visitor's is added. Behind a proxy
+	 * nobody has declared, every visitor arrives as that proxy, and allowlisting
+	 * it would let all of them through for good.
 	 */
 	public static function seed_admin_allowlist() {
 		$ip = TFWP_IP::client_ip();
 		if ( '' === $ip || ! TFWP_IP::is_valid( $ip ) ) {
+			return;
+		}
+
+		if ( self::may_be_proxy( $ip ) ) {
+			update_option( self::UNSEEDED_OPTION, 1, false );
 			return;
 		}
 
@@ -542,6 +620,36 @@ class TFWP_Install {
 
 		$list[] = $ip;
 		TFWP_Settings::set( 'allowlist', array_values( $list ) );
+	}
+
+	/**
+	 * Could this address belong to something in front of the site rather than to
+	 * the person making the request?
+	 *
+	 * @param string $ip The resolved client address.
+	 * @return bool
+	 */
+	public static function may_be_proxy( $ip ) {
+		if ( ! TFWP_IP::is_public( $ip ) ) {
+			return true;
+		}
+
+		$trusted = TFWP_Settings::trusted_proxies();
+		if ( ! empty( $trusted ) ) {
+			return TFWP_IP::in_ranges( $ip, $trusted );
+		}
+
+		return self::forwarded_headers_present();
+	}
+
+	/** @return bool */
+	public static function forwarded_headers_present() {
+		foreach ( self::FORWARDED_HEADERS as $header ) {
+			if ( ! empty( $_SERVER[ $header ] ) ) {
+				return true;
+			}
+		}
+		return false;
 	}
 
 	/* ------------------------------------------------------------------- cron */
@@ -629,7 +737,9 @@ class TFWP_Install {
 
 		if ( self::table_exists( 'bans' ) ) {
 			$bans = self::table( 'bans' );
-			$wpdb->query( $wpdb->prepare( "DELETE FROM {$bans} WHERE expires_at < %d", $now ) ); // phpcs:ignore WordPress.DB
+			// Lapsed bans stay listed for a while: "was this address banned last
+			// week?" is the question that follows a complaint.
+			$wpdb->query( $wpdb->prepare( "DELETE FROM {$bans} WHERE expires_at < %d", $now - ( self::EXPIRED_BAN_DAYS * DAY_IN_SECONDS ) ) ); // phpcs:ignore WordPress.DB
 		}
 
 		if ( self::table_exists( 'report_queue' ) ) {

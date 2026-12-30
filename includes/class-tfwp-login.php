@@ -15,9 +15,11 @@
  *                      saying which, how many attempts are left, and how long a
  *                      lockout lasts.
  *
- * The kill switch turns all of it off, like everything else in the plugin: a
- * lost phone must not need database access to recover from. So does
- * TFWP_DISABLE_2FA for the two-factor part alone.
+ * The kill switch turns off the challenge and the messages with the rest of the
+ * plugin, but not two-factor: it is pulled when the firewall is turning the
+ * wrong people away, and that must not leave accounts open to a password
+ * alone. TFWP_DISABLE_2FA switches two-factor off, so a lost phone still needs
+ * no database access to recover from.
  */
 
 if ( ! defined( 'ABSPATH' ) ) {
@@ -70,20 +72,22 @@ class TFWP_Login {
 		add_filter( 'manage_users_columns', array( __CLASS__, 'users_column' ) );
 		add_filter( 'manage_users_custom_column', array( __CLASS__, 'users_column_value' ), 10, 3 );
 
+		// Two-factor, before the kill switch is looked at: 40 is after the
+		// password check, so a code is only asked of someone who already knows
+		// the password.
+		add_action( 'application_password_did_authenticate', array( __CLASS__, 'note_app_password' ) );
+		add_filter( 'authenticate', array( __CLASS__, 'check_second_factor' ), 40, 3 );
+		add_action( 'login_form', array( __CLASS__, 'login_fields' ) );
+
 		if ( TFWP_Failsafe::is_disabled() ) {
 			return;
 		}
 
-		add_action( 'application_password_did_authenticate', array( __CLASS__, 'note_app_password' ) );
-
 		// 15: before the password is checked, so a bot that fails the challenge
-		// never gets to test a credential. 40: after it, so a code is only asked
-		// of someone who already knows the password. 100: last, to reword.
+		// never gets to test a credential. 100: last, to reword.
 		add_filter( 'authenticate', array( __CLASS__, 'check_challenge' ), 15, 3 );
-		add_filter( 'authenticate', array( __CLASS__, 'check_second_factor' ), 40, 3 );
 		add_filter( 'authenticate', array( __CLASS__, 'plain_errors' ), 100, 3 );
 
-		add_action( 'login_form', array( __CLASS__, 'login_fields' ) );
 		add_action( 'lostpassword_form', array( __CLASS__, 'challenge_field' ) );
 		add_action( 'register_form', array( __CLASS__, 'challenge_field' ) );
 		add_action( 'login_enqueue_scripts', array( __CLASS__, 'login_scripts' ) );
@@ -253,10 +257,32 @@ class TFWP_Login {
 	 * Is two-factor enforced at all on this site right now?
 	 */
 	public static function two_factor_active() {
-		if ( defined( 'TFWP_DISABLE_2FA' ) && TFWP_DISABLE_2FA ) {
-			return false;
+		return ! ( defined( 'TFWP_DISABLE_2FA' ) && TFWP_DISABLE_2FA );
+	}
+
+	/**
+	 * A current code from this user, for a change that weakens their sign-in.
+	 * Shares the wrong-code allowance with the login form.
+	 *
+	 * @param int    $user_id Whose code is wanted.
+	 * @param string $code    What was typed.
+	 * @return string Empty when accepted, otherwise why not.
+	 */
+	public static function confirm_code( $user_id, $code ) {
+		$fail_key = 'tfwp_2fa_fail_' . (int) $user_id;
+		$failures = (int) get_transient( $fail_key );
+		if ( $failures >= self::CODE_ATTEMPTS ) {
+			return 'too many wrong codes. Wait fifteen minutes and try again.';
 		}
-		return ! TFWP_Failsafe::is_disabled();
+		if ( '' === $code ) {
+			return 'enter a current code from your authenticator app, or a backup code.';
+		}
+		if ( self::verify( $user_id, $code ) ) {
+			delete_transient( $fail_key );
+			return '';
+		}
+		set_transient( $fail_key, $failures + 1, self::CODE_LOCKOUT );
+		return 'that code is not right. Each code works once, so wait for the next one if you have just used it.';
 	}
 
 	public static function is_enrolled( $user_id ) {
@@ -701,7 +727,7 @@ class TFWP_Login {
 		echo '<h2 id="tfwp-2fa">Two-factor authentication</h2>';
 
 		if ( ! self::two_factor_active() ) {
-			echo '<p><strong>Not being asked for at the moment:</strong> the Threatfeed kill switch or TFWP_DISABLE_2FA is on.</p>';
+			echo '<p><strong>Not being asked for at the moment:</strong> TFWP_DISABLE_2FA is set in wp-config.php.</p>';
 		}
 
 		echo '<table class="form-table" role="presentation"><tbody>';
@@ -717,7 +743,11 @@ class TFWP_Login {
 				echo '<label><input type="checkbox" name="tfwp_2fa_new_backup" value="1" /> Replace my backup codes with new ones</label><br />';
 			}
 			echo '<label><input type="checkbox" name="tfwp_2fa_disable" value="1" /> Switch two-factor authentication off for this account</label>';
-			echo '<p class="description">Tick and press Update. XML-RPC and REST clients must use an application password while this is on.</p>';
+			if ( self::two_factor_active() && ( $own || self::is_enrolled( get_current_user_id() ) ) ) {
+				echo '<p><label for="tfwp_2fa_disable_code">' . esc_html( $own ? 'Code from your app, or a backup code' : 'Your own authentication code' ) . '</label><br />';
+				echo '<input type="text" name="tfwp_2fa_disable_code" id="tfwp_2fa_disable_code" value="" class="regular-text" autocomplete="one-time-code" maxlength="20" /></p>';
+			}
+			echo '<p class="description">Tick, enter a code if asked, and press Update. XML-RPC and REST clients must use an application password while two-factor is on.</p>';
 			echo '</td></tr>';
 		} elseif ( ! $own ) {
 			echo '<tr><th scope="row">Status</th><td>Off. Only the account holder can switch it on, from their own profile.</td></tr>';
@@ -781,7 +811,22 @@ class TFWP_Login {
 		$own  = ( get_current_user_id() === $user_id );
 		$post = wp_unslash( $_POST ); // phpcs:ignore WordPress.Security.NonceVerification.Missing
 
-		if ( ! empty( $post['tfwp_2fa_disable'] ) && self::is_enrolled( $user_id ) ) {
+		// Switching off, or swapping the backup codes, needs a code: otherwise
+		// whoever has a signed-in browser can remove the second factor with it.
+		// An administrator helping someone who lost their phone proves who they
+		// are with their own code, if they use two-factor.
+		$disable = ! empty( $post['tfwp_2fa_disable'] ) && self::is_enrolled( $user_id );
+		$replace = $own && ! $disable && ! empty( $post['tfwp_2fa_new_backup'] ) && self::is_enrolled( $user_id );
+		if ( ( $disable || $replace ) && self::two_factor_active() && ( $own || self::is_enrolled( get_current_user_id() ) ) ) {
+			$code    = isset( $post['tfwp_2fa_disable_code'] ) ? trim( (string) $post['tfwp_2fa_disable_code'] ) : '';
+			$problem = self::confirm_code( get_current_user_id(), $code );
+			if ( '' !== $problem ) {
+				$errors->add( 'tfwp_2fa', '<strong>Two-factor authentication was not changed:</strong> ' . esc_html( $problem ) );
+				return;
+			}
+		}
+
+		if ( $disable ) {
 			self::disable_for( $user_id );
 			TFWP_Failsafe::log(
 				'2fa_disabled',
@@ -796,7 +841,7 @@ class TFWP_Login {
 			return;
 		}
 
-		if ( ! empty( $post['tfwp_2fa_new_backup'] ) && self::is_enrolled( $user_id ) ) {
+		if ( $replace ) {
 			set_transient( 'tfwp_2fa_codes_' . $user_id, self::new_backup_codes( $user_id ), 120 );
 			return;
 		}

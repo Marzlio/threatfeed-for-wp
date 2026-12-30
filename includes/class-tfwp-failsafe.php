@@ -187,6 +187,30 @@ class TFWP_Failsafe {
 	}
 
 	/**
+	 * Record something a person changed, and who. Kept in the same trail as the
+	 * decisions it affects. Never pass a key or a password.
+	 *
+	 * @param string $action What was changed.
+	 * @param string $detail Short description.
+	 */
+	public static function audit( $action, $detail ) {
+		$user = function_exists( 'get_current_user_id' ) ? (int) get_current_user_id() : 0;
+		if ( $user > 0 ) {
+			$who = 'user ' . $user;
+		} else {
+			$who = ( defined( 'WP_CLI' ) && WP_CLI ) ? 'WP-CLI' : 'the plugin';
+		}
+
+		self::log(
+			$action,
+			array(
+				'ip'     => $user > 0 ? TFWP_IP::client_ip() : '',
+				'reason' => substr( $detail . ' (by ' . $who . ')', 0, 255 ),
+			)
+		);
+	}
+
+	/**
 	 * Most recent decisions, newest first.
 	 *
 	 * @param int $limit

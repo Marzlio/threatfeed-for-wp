@@ -19,7 +19,7 @@ that a second site also reports reaches the shared feed.
 | Request rate (`rate_limit`) | Every request from a visitor who is not signed in | 240 in 1 minute | 10 minutes | No |
 
 The numbers are the defaults. All of them can be changed under **Threatfeed →
-Settings → Jails**, and current activity is on **Status → Login security**.
+Settings → Jails**, and current activity is on the **Login security** tab.
 
 ## How a ban is reached
 
@@ -27,7 +27,7 @@ Settings → Jails**, and current activity is on **Status → Login security**.
   attempts, so it is worth more than one ordinary call. The threshold is
   compared with the total weight, not the number of requests.
 - **Only the window counts.** Hits older than the window are ignored when
-  judging, though they are kept for a few days so the status screen can show
+  judging, though they are kept for a few days so the admin screens can show
   them.
 - **Repeat offenders are banned for longer.** Each time an address is banned
   again its ban is multiplied by the escalation factor (4 by default), up to
@@ -63,7 +63,7 @@ server within a few minutes, with the kind of attack and a short reason.
   useful sensor.
 - Switch it off under Settings → *Report attackers upstream*.
 
-The queue and the last send are on **Status → Diagnostics**.
+The queue and the last send are on **Sync and reporting**.
 
 ## The rate limit
 
@@ -79,10 +79,11 @@ The sixth jail is different in three ways.
 Signed-in visitors are never counted, so an editor working quickly in the admin
 cannot trip it.
 
-## Blocking and unbanning by hand
+## Banning and unbanning by hand
 
-- **Block an address** on Status → Firewall bans it on this site for the number
-  of days you give, even in monitor mode, and queues a report.
+- **Ban an address** on the Firewall tab bans it on this site for the number
+  of days you give, even in monitor mode. A manual ban stays on this site and
+  is not reported.
 - **Unban** in the banned addresses table lifts a ban. It also clears the
   address's recorded hits and strike count, so it does not walk straight back
   into the same threshold.
@@ -91,7 +92,7 @@ cannot trip it.
 
 ## When a jail is too eager
 
-1. Find the address in **Status → Activity** and look at the path and reason.
+1. Find the address in **Activity** and look at the path and reason.
 2. If it is something you run (a monitor, a payment callback, an office
    address), add it to the allowlist.
 3. If the jail is simply too strict for this site, raise its threshold or

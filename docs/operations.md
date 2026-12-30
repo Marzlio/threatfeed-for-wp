@@ -11,8 +11,10 @@ days, and whether anything is paused. Without it the server only
 hears from a site when there is a feed to pull or an attacker to report, so a
 site that has quietly stopped working looks like a site having a quiet day.
 
-What is sent is a small set of numbers and flags plus the site's hostname.
-Nothing about visitors, users or content. On Linux, when `/proc/uptime` can be
+What is sent is a small set of numbers and flags, plus what identifies the site
+so the server can tell it apart and not block it: the hostname, the server's own
+address, whether trusted proxies are declared, their ranges and the forwarded
+header. Nothing about visitors, users or content. On Linux, when `/proc/uptime` can be
 read, two more fields are included: `uptime_seconds`, the whole seconds the
 host has been up (0 to 2147483647), and `uptime_scope` set to `host`. That is
 the machine's uptime, not how long the PHP request has been running. If the
@@ -38,7 +40,7 @@ add_filter( 'tfwp_heartbeat_enabled', '__return_false' );
 
 ## Diagnostics file
 
-Threatfeed → Status → Diagnostics → *Download diagnostics* gives you one text
+Threatfeed → Diagnostics → *Download diagnostics* gives you one text
 file to send to whoever supports the site. It needs no shell access, which is
 the point: on most hosting the plugin's own tables cannot be looked at any
 other way.
@@ -55,8 +57,9 @@ counts, settings and timings only:
 - the country codes on the country rule, but for the allowlist and the email
   recipients only how many entries there are;
 - no username, email address or request path;
-- not the site's name or address, and any address in a stored error message is
-  replaced with `<url>` or `<host>`;
+- the site's hostname, server address and proxy setup, in a section of their
+  own; elsewhere any address in a stored error message is replaced with
+  `<url>` or `<host>`;
 - attacker addresses cut down to their network, for example `203.0.x.x`.
 
 Nothing is sent anywhere. The file goes to the browser of the administrator who
@@ -83,7 +86,7 @@ events is more than twenty minutes late it concludes nothing is running the
 schedule and does the work itself on the next request that reaches PHP: after
 the response has been sent where the server allows it (PHP-FPM), otherwise in a
 request the site makes to itself, so no visitor waits for it. It tries at most
-once every five minutes, and the status screen and the heartbeat both say when
+once every five minutes, and the Overview and the check-in both say when
 this is happening. It still needs a visit to arrive, and a page cache that
 answers without running PHP hides visits from it, so it is a safety net and not
 a replacement. `add_filter( 'tfwp_cron_rescue', '__return_false' );` turns it
@@ -130,7 +133,7 @@ Notes that matter:
 
 The plugin can be activated for one site of a network or for the whole network.
 Either way each site is its own installation: its own blocklist tables, bans,
-allowlist, settings, schedule and status screen. A ban on one site is not a ban
+allowlist, settings, schedule and admin screens. A ban on one site is not a ban
 on another.
 
 - Network activation sets up every existing site (the first 200 at once, the
@@ -160,6 +163,8 @@ wp tfwp ban <ip> [--days=] [--reason=]              Ban an address now (403s eve
 wp tfwp unban <ip>                                  Lift a ban and clear its hits and strikes
 wp tfwp allowlist list|add|remove [<ip>]            Read or edit the never-blocked list
 wp tfwp report-flush [--limit=]                     Send the queued reports now
+wp tfwp report-retry-batch                          Queue held reports again as a new batch
+wp tfwp report-discard-batch [--yes]                Delete held reports without sending them
 wp tfwp export [--target=] [--dry-run]              Push the blocklist to the edge
 wp tfwp export-status [--target=] [--format=]       Outcome of the last export run
 wp tfwp blocks [--flush]                            What was turned away; --flush sends the counts now
@@ -170,12 +175,17 @@ wp tfwp disable | wp tfwp enable                    Create or remove the kill-sw
 ```
 
 `--format` accepts `table`, `json`, `csv` and `yaml`. `sync`, `report-flush` and
-`export` exit non-zero on failure, so cron will tell you. The status screen
-Reporting table can send, block or unblock a queued address without WP-CLI.
+`export` exit non-zero on failure, so cron will tell you. The reporting table
+under *Sync and reporting* can send, ban or unban a queued address without
+WP-CLI.
+
+A batch of reports is held when sending it again could count it twice, for
+example after 48 hours without a receipt. Newer reports carry on. Look at the
+reason, then send the held reports as new or discard them.
 
 ## Optional health report
 
-Threatfeed → Status → Diagnostics → *Share a health report* can send one small
+Threatfeed → Diagnostics → *Share a health report* can send one small
 JSON document after an administrator approves the exact body. It is separate
 from the heartbeat. Polling starts off. Hourly polling, once enabled, sends
 only the site identifier and the plugin kind, and each requested upload still
@@ -205,10 +215,21 @@ the public repository is a separate step that is not part of an ordinary update.
   link on the Plugins screen to have WordPress install new versions by itself.
   Auto-updates are off until you enable them.
 - **What is installed.** The `threatfeed-wp.zip` attached to the release, never
-  GitHub's automatic source archive.
+  GitHub's automatic source archive. It is compared with the
+  `threatfeed-wp.zip.sha256` published beside it, and a download that does not
+  match, or a release without that file, is not installed.
+- **Signing.** A checksum catches a damaged or swapped download, not someone who
+  can publish releases. For that, make an Ed25519 key offline
+  (`openssl genpkey -algorithm ed25519 -out release.pem`), put the public key
+  (`openssl pkey -in release.pem -pubout -outform DER | tail -c 32 | base64`)
+  in `TFWP_Updater::SIGNING_KEY` or the `TFWP_UPDATE_PUBLIC_KEY` constant, and
+  for each release upload
+  `openssl pkeyutl -sign -rawin -inkey release.pem -in threatfeed-wp.zip.sha256 | base64 -w0 > threatfeed-wp.zip.sig`
+  beside the zip. No key is configured by default, and the private key belongs
+  nowhere near the repository.
 - **View details.** The popup on the Plugins screen shows the release notes for
   the version on offer, taken from `CHANGELOG.md`.
-- **Checking by hand.** Threatfeed → Status → Diagnostics → *Check for an
+- **Checking by hand.** Threatfeed → Diagnostics → *Check for an
   update* skips the 12-hour cache. It does not install anything. If GitHub
   cannot be reached, the panel says so and keeps showing the last release it
   knew about.

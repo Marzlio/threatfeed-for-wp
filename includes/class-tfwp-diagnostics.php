@@ -545,7 +545,7 @@ class TFWP_Diagnostics {
 	}
 
 	/** Settings whose value is one of a few fixed words, or a name the administrator chose from a list. */
-	const PLAIN_SETTINGS = array( 'mode', 'sync_interval', 'country_mode', 'country_unknown', 'country_scope', 'country_source', 'country_header' );
+	const PLAIN_SETTINGS = array( 'mode', 'sync_interval', 'release_channel', 'country_mode', 'country_unknown', 'country_scope', 'country_source', 'country_header' );
 
 	/** Settings that are lists of short codes, safe to print. */
 	const CODE_LISTS = array( 'blocked_countries', 'allowed_countries', 'crawler_groups', 'export_targets' );

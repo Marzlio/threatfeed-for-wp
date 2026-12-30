@@ -46,9 +46,12 @@ sealed connection in the database when updating the queue. It keeps the
 comparison values local.
 
 The feed is downloaded to a private folder in the system temp directory while it
-is imported (`TFWP_DATA_DIR` to choose another), and deleted afterwards. Only the
-nginx export, if you use it without `TFWP_EXPORT_NGINX_PATH`, is written under
-`wp-content/uploads/threatfeed-wp/`.
+is imported (`TFWP_DATA_DIR` to choose another), and deleted afterwards. After a
+successful import a per-site copy may be kept in that same private folder so a
+later poll can apply a delta. The copy is not written under
+`wp-content/uploads/`. If no private folder is writable, no copy is kept. Only
+the nginx export, if you use it without `TFWP_EXPORT_NGINX_PATH`, is written
+under `wp-content/uploads/threatfeed-wp/`.
 
 Deactivating the plugin stops the scheduled work and keeps every row, because
 deactivation is how people test whether a plugin is the cause of something. It
@@ -63,18 +66,19 @@ The kill switch stops all of it.
 
 | What | When | What is in it | Switch |
 |---|---|---|---|
-| Blocklist download | On the sync schedule | The site's client token. Nothing about visitors. | Cannot be off while the plugin is in use |
+| Blocklist download | On the sync schedule | The site's client token, in a header. Nothing about visitors. A full download also asks for a delta cursor. A delta request also sends the cursor of the feed this site already holds. | Cannot be off while the plugin is in use |
 | Live lookup | A login, XML-RPC call or REST write from an address not already known | That visitor's address | Settings → Live lookups |
 | Attacker report | When a reporting detector crosses its threshold, even in monitor mode | Site identifier, address or prefix, category and numeric evidence. Manual bans stay local. | Settings → Report attackers upstream |
 | Block counts | Every fifteen minutes, with the heartbeat | Listed address matches and counts, including monitor-mode matches | Settings → Report blocked requests |
-| Heartbeat | Every fifteen minutes | Version, mode, counters, flags, the site's hostname, the server's own address, whether trusted proxies are declared, their ranges and the forwarded header they are read from. No visitor address. On a readable Linux host, also whole seconds of host uptime and the scope `host`. Both uptime fields are omitted when they cannot be read. For compatibility the plugin targets at most 40 status fields and 4096 bytes of that map. See [Heartbeat](operations.md#heartbeat). | The `tfwp_heartbeat_enabled` filter. No separate uptime setting. |
+| Heartbeat | Every fifteen minutes | Version, mode, counters, flags, the site's hostname, the server's own address, whether trusted proxies are declared, their ranges and the forwarded header they are read from. No visitor address. On a Linux host whose uptime can be read from `/proc/uptime` or `/proc/stat`, also whole seconds of host uptime and the scope `host`. Both uptime fields are omitted when no reliable value exists. For compatibility the plugin targets at most 40 status fields and 4096 bytes of that map. See [Heartbeat](operations.md#heartbeat). | The `tfwp_heartbeat_enabled` filter. No separate uptime setting. |
 | Health report | Only after an administrator approves the displayed JSON | Site identifier, plugin kind, blocklist size, sync failure count, report queue size, and whether the sync is stale or verified. No addresses. | `TFWP_DIAGNOSTICS_KEYS` plus the Diagnostics buttons. Polling starts off. See [Optional health report](operations.md#optional-health-report). |
 | Vulnerability check | Daily, and after an install or update | The site's hostname, and the names and versions of WordPress and of every installed plugin and theme, commercial and private ones included, except those that update from somewhere else or are excluded | Settings → Check for known vulnerabilities, and Leave out of the check |
 
 Two things go to other services:
 
-- **GitHub**, when WordPress checks for updates: a request for the latest
-  release. It carries the plugin version in the user agent and nothing about the
+- **GitHub**, when WordPress checks for updates: a request for the latest full
+  release, or for the recent releases list when this site is on the pre-release
+  channel. It carries the plugin version in the user agent and nothing about the
   site. `TFWP_DISABLE_UPDATES` stops it.
 - **Cloudflare**, only if you switch on the login challenge: the visitor's
   browser loads Turnstile, and the site asks Cloudflare whether the challenge was

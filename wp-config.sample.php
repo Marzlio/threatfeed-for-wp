@@ -34,6 +34,7 @@ define( 'TFWP_API_KEY', 'your-client-api-key' );             // never a staff to
 // define( 'TFWP_MODE', 'monitor' );   // or 'enforce'; overrides the admin setting
 // define( 'TFWP_DISABLE', true );     // halt enforcement, jails, reporting, sync, heartbeat and health-report sharing
 // define( 'TFWP_DISABLE_UPDATES', true ); // stop checking GitHub Releases for plugin updates
+// define( 'TFWP_RELEASE_CHANNEL', 'full' ); // or 'prerelease'; overrides the admin setting
 // define( 'TFWP_UPDATE_PUBLIC_KEY', '' );  // base64 Ed25519 key: install only signed releases
 
 // --- Trusted proxies (only when the site sits behind a CDN/load balancer) ---

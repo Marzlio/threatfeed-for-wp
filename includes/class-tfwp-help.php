@@ -60,6 +60,14 @@ class TFWP_Help {
 				'default'     => 'Hourly',
 				'doc'         => 'operations',
 			),
+			'tfwp_release_channel'       => array(
+				'title'       => 'Release channel',
+				'what'        => 'Which GitHub releases this site is offered. Full release is the latest stable version. Pre-release also sees candidate versions.',
+				'recommended' => 'Full release',
+				'why'         => 'Most sites should stay on full releases. Use pre-release only on a site that is meant to try a candidate before it is published as stable. Auto-updates are a separate switch on the Plugins screen.',
+				'default'     => 'Full release',
+				'doc'         => 'operations',
+			),
 
 			// Live lookups and reporting.
 			'tfwp_lookup_enabled'        => array(

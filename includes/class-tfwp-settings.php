@@ -22,6 +22,9 @@ class TFWP_Settings {
 
 	const OPTION = 'tfwp_settings';
 
+	/** Network-level release channel on multisite. */
+	const CHANNEL_OPTION = 'tfwp_release_channel';
+
 	const DEFAULTS = array(
 		'mode'                  => 'monitor',
 		'min_confidence'        => 90,
@@ -52,6 +55,9 @@ class TFWP_Settings {
 		'allowlist'             => array(),
 		'block_message'         => 'Access denied.',
 		'jails'                 => array(),
+		// full: GitHub's latest non-prerelease. prerelease: newest release,
+		// including GitHub prereleases. Auto-updates stay a separate switch.
+		'release_channel'       => 'full',
 	);
 
 	/** @var array|null */
@@ -323,6 +329,65 @@ class TFWP_Settings {
 	public static function min_confidence() {
 		$value = (int) self::get( 'min_confidence', 90 );
 		return max( 0, min( 100, $value ) );
+	}
+
+	/**
+	 * The channel stored for this site or network, ignoring wp-config.php.
+	 *
+	 * Shown on the settings screen so removing TFWP_RELEASE_CHANNEL does not
+	 * leave the saved value silently opted in.
+	 *
+	 * @return string full or prerelease
+	 */
+	public static function saved_release_channel() {
+		if ( function_exists( 'is_multisite' ) && is_multisite() ) {
+			$channel = get_site_option( self::CHANNEL_OPTION, 'full' );
+		} else {
+			$channel = self::get( 'release_channel', 'full' );
+		}
+		return self::normalize_channel( $channel );
+	}
+
+	/**
+	 * Store the release channel. On multisite this is one network-level value.
+	 *
+	 * @param string $channel
+	 */
+	public static function set_release_channel( $channel ) {
+		$channel = self::normalize_channel( $channel );
+		if ( function_exists( 'is_multisite' ) && is_multisite() ) {
+			update_site_option( self::CHANNEL_OPTION, $channel );
+			return;
+		}
+		self::set( 'release_channel', $channel );
+	}
+
+	/**
+	 * Which GitHub releases this site is offered: "full" or "prerelease".
+	 *
+	 * Default is the latest full release. TFWP_RELEASE_CHANNEL in wp-config.php
+	 * wins, so a controlled install can put a site on pre-release without using
+	 * the settings screen. Auto-updates remain WordPress's own per-site switch.
+	 *
+	 * @return string
+	 */
+	public static function release_channel() {
+		if ( defined( 'TFWP_RELEASE_CHANNEL' ) && TFWP_RELEASE_CHANNEL ) {
+			return self::normalize_channel( TFWP_RELEASE_CHANNEL );
+		}
+		return self::saved_release_channel();
+	}
+
+	/**
+	 * @param mixed $channel
+	 * @return string
+	 */
+	private static function normalize_channel( $channel ) {
+		$channel = strtolower( trim( (string) $channel ) );
+		if ( in_array( $channel, array( 'prerelease', 'pre-release', 'pre' ), true ) ) {
+			return 'prerelease';
+		}
+		return 'full';
 	}
 
 	/**

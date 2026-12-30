@@ -26,6 +26,7 @@ for how they are protected there. A constant always overrides the screen.
 | `TFWP_MODE` | no | `'monitor'` or `'enforce'` | Pins the mode and overrides the admin setting. Anything else is read as `monitor`. Lets you drop a site back to monitoring by editing one file, with no database access. |
 | `TFWP_DISABLE` | no | truthy | Kill switch. Halts enforcement, jail recording, reporting, syncing, the heartbeat and optional health-report sharing. |
 | `TFWP_DISABLE_UPDATES` | no | truthy | Stops the plugin checking GitHub Releases for updates. |
+| `TFWP_RELEASE_CHANNEL` | no | `full` or `prerelease` | Pins the release channel and overrides the admin setting. `full` is the latest stable GitHub release. `prerelease` also sees candidate versions. Auto-updates stay a separate switch. |
 | `TFWP_UPDATE_PUBLIC_KEY` | no | base64 Ed25519 public key | When set, an update is installed only if the release carries a matching signature. See [Operations](operations.md). |
 | `TFWP_TRUSTED_PROXIES` | no | comma-separated string or array of addresses/CIDRs | Peers permitted to declare the client address. Empty means the socket peer *is* the client. |
 | `TFWP_CLIENT_IP_HEADER` | no | header name | The forwarded header to read, consulted only when the peer is a trusted proxy. `-` and case are normalised, so `CF-Connecting-IP` and `HTTP_CF_CONNECTING_IP` both work. |
@@ -85,6 +86,7 @@ to change it.
 | Block message | Access denied. | Access denied. | The plain text shown on the 403 page a blocked visitor sees. Keep it short and do not say why. A reason tells an attacker which rule to work round. |
 | Minimum confidence | 90 | 90 | Every address on the feed has a confidence from 0 to 100. Only addresses at or above this number are downloaded and blocked. Lower numbers block more attackers and more innocent visitors, and make the download much larger. Go below 90 only if you have checked the result in Monitor mode. |
 | Sync interval | Hourly | Hourly | How often the blocklist is downloaded from the Threatfeed server. Use every 15 minutes while a site is under attack. Daily leaves newly listed addresses unblocked for too long. |
+| Release channel | Full release | Full release | Which GitHub releases this site is offered. Full release is the latest stable version. Pre-release also sees candidate versions. Most sites should stay on full releases. Use pre-release only on a site that is meant to try a candidate before it is published as stable. Auto-updates are a separate switch on the Plugins screen. |
 
 `TFWP_MODE` in `wp-config.php` overrides the mode. The sync interval can be
 every 15 minutes, hourly, every 6 hours or daily; changing it rebuilds the

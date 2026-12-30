@@ -98,6 +98,33 @@ function tfwp_uninstall_site() {
 			@rmdir( $tfwp_dir ); // phpcs:ignore WordPress.PHP.NoSilencedErrors,WordPress.WP.AlternativeFunctions
 		}
 	}
+
+	// The last imported feed is kept so a later sync can apply a delta. It is
+	// the blocklist in plain text and must not survive uninstall.
+	$tfwp_private = '';
+	if ( defined( 'TFWP_DATA_DIR' ) && TFWP_DATA_DIR ) {
+		$tfwp_private = rtrim( (string) TFWP_DATA_DIR, '/\\' ) . '/';
+	} elseif ( function_exists( 'sys_get_temp_dir' ) && function_exists( 'wp_salt' ) ) {
+		$tfwp_private = rtrim( (string) sys_get_temp_dir(), '/\\' ) . '/tfwp-' . substr( md5( wp_salt( 'nonce' ) . ABSPATH ), 0, 16 ) . '/';
+	}
+	if ( '' !== $tfwp_private && is_dir( $tfwp_private ) ) {
+		$tfwp_cache = glob( $tfwp_private . 'blocklist-feed-*' );
+		if ( is_array( $tfwp_cache ) ) {
+			foreach ( $tfwp_cache as $tfwp_file ) {
+				if ( is_file( $tfwp_file ) ) {
+					@unlink( $tfwp_file ); // phpcs:ignore WordPress.PHP.NoSilencedErrors,WordPress.WP.AlternativeFunctions
+				}
+			}
+		}
+		$tfwp_feeds = glob( $tfwp_private . 'feed-*' );
+		if ( is_array( $tfwp_feeds ) ) {
+			foreach ( $tfwp_feeds as $tfwp_file ) {
+				if ( is_file( $tfwp_file ) ) {
+					@unlink( $tfwp_file ); // phpcs:ignore WordPress.PHP.NoSilencedErrors,WordPress.WP.AlternativeFunctions
+				}
+			}
+		}
+	}
 }
 
 if ( is_multisite() ) {
@@ -115,6 +142,7 @@ if ( is_multisite() ) {
 		restore_current_blog();
 	}
 	delete_site_option( 'tfwp_2fa_in_use' );
+	delete_site_option( 'tfwp_release_channel' );
 } else {
 	tfwp_uninstall_site();
 }

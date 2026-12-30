@@ -19,6 +19,17 @@ function check( $label, $cond ) {
 	}
 }
 
+echo "== /proc/stat fallback ==\n";
+$stat = "cpu  1 2 3 4\nbtime 1700000000\nprocesses 9\n";
+$got  = TFWP_Heartbeat::host_uptime_from_stat( $stat, 1700000123 );
+check( 'btime becomes host uptime', 123 === ( $got['uptime_seconds'] ?? null ) && 'host' === ( $got['uptime_scope'] ?? '' ) );
+check( 'btime without a trailing newline is omitted', array() === TFWP_Heartbeat::host_uptime_from_stat( 'btime 1700000000', 1700000123 ) );
+check( 'a truncated btime line is omitted', array() === TFWP_Heartbeat::host_uptime_from_stat( "cpu 1\nbtime 17000", 1700000123 ) );
+check( 'a boot time in the future is omitted', array() === TFWP_Heartbeat::host_uptime_from_stat( $stat, 1699999999 ) );
+check( 'a missing btime line is omitted', array() === TFWP_Heartbeat::host_uptime_from_stat( "cpu 1 2 3\n", 1700000123 ) );
+check( 'an empty stat read is omitted', array() === TFWP_Heartbeat::host_uptime_from_stat( '', 1700000123 ) );
+check( 'uptime beyond 32-bit seconds is omitted', array() === TFWP_Heartbeat::host_uptime_from_stat( "btime 1\n", 1 + TFWP_Heartbeat::UPTIME_MAX_SECONDS + 1 ) );
+
 echo "== /proc/uptime ==\n";
 $parsed = array(
 	"350735.47 234388.90\n" => 350735,
@@ -51,10 +62,10 @@ $live = TFWP_Heartbeat::host_uptime();
 restore_error_handler();
 check( 'reading /proc/uptime emits no warning', 0 === $warnings );
 if ( array() === $live ) {
-	check( 'an unreadable proc file omits both fields', ! array_key_exists( 'uptime_seconds', $live ) && ! array_key_exists( 'uptime_scope', $live ) );
+	check( 'when no reliable host uptime exists both fields are omitted', ! array_key_exists( 'uptime_seconds', $live ) && ! array_key_exists( 'uptime_scope', $live ) );
 } else {
 	check(
-		'a readable proc file sends seconds and scope host',
+		'a reliable host reading sends seconds and scope host',
 		isset( $live['uptime_seconds'], $live['uptime_scope'] )
 		&& 'host' === $live['uptime_scope']
 		&& is_int( $live['uptime_seconds'] )
@@ -63,6 +74,7 @@ if ( array() === $live ) {
 		&& 2 === count( $live )
 	);
 }
+check( 'host uptime is not taken from the PHP request clock', false === strpos( (string) file_get_contents( __DIR__ . '/../includes/class-tfwp-heartbeat.php' ), 'REQUEST_TIME' ) );
 
 echo "== limits ==\n";
 $uptime = array(

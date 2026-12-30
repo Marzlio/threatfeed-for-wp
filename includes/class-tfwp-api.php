@@ -19,6 +19,11 @@ class TFWP_API {
 	// Request one extra byte so a truncated JSON prefix cannot pass as complete.
 	const JSON_RESPONSE_LIMIT = 1048576;
 
+	/** Largest delta JSON the client will parse. A bigger body falls back to the full feed. */
+	const DELTA_RESPONSE_LIMIT = 2097152;
+
+	const FEED_CONTRACT = 'threatfeed.feed.delta.v1';
+
 	const BREAKER_THRESHOLD = 5;
 	const BREAKER_BASE      = 300;  // 5 minutes
 	const BREAKER_MAX       = 1800; // 30 minutes
@@ -36,8 +41,7 @@ class TFWP_API {
 	 * @param bool   $ignore_breaker Try even while the breaker is open. For a
 	 *                               person pressing "Sync now", who needs the
 	 *                               real answer rather than "paused".
-	 *
-	 * @return array|WP_Error {status:int, etag:string, file:string, trailer:bool}
+	 * @return array|WP_Error {status:int, etag:string, file:string, trailer:bool, contract:string, generation:string, cursor:string, delta:string, membership_hash:string}
 	 */
 	public static function fetch_feed( $feed_type, $destination, $etag = '', $min_confidence = 0, $ignore_breaker = false ) {
 		// Ask for the closing "# end count=N" line. A server that predates it
@@ -55,8 +59,9 @@ class TFWP_API {
 			return self::breaker_error( 'feed', 'Feed requests are paused' );
 		}
 
-		$headers           = self::headers();
-		$headers['Accept'] = 'text/plain';
+		$headers                      = self::headers();
+		$headers['Accept']            = 'text/plain';
+		$headers['X-Feed-Want-Delta'] = '1';
 		if ( '' !== $etag ) {
 			$headers['If-None-Match'] = $etag;
 		}
@@ -88,11 +93,14 @@ class TFWP_API {
 
 		if ( 304 === $code ) {
 			self::breaker_reset( 'feed' );
-			return array(
-				'status'  => 304,
-				'etag'    => $etag,
-				'file'    => $destination,
-				'trailer' => false,
+			return array_merge(
+				array(
+					'status'  => 304,
+					'etag'    => $etag,
+					'file'    => $destination,
+					'trailer' => false,
+				),
+				self::feed_headers( $response )
 			);
 		}
 
@@ -126,11 +134,109 @@ class TFWP_API {
 
 		self::breaker_reset( 'feed' );
 
+		return array_merge(
+			array(
+				'status'  => 200,
+				'etag'    => (string) wp_remote_retrieve_header( $response, 'etag' ),
+				'file'    => $destination,
+				'trailer' => '' !== (string) wp_remote_retrieve_header( $response, 'x-feed-trailer' ),
+			),
+			self::feed_headers( $response )
+		);
+	}
+
+	/**
+	 * Ask for changes since a stored cursor.
+	 *
+	 * The client key stays in the Authorization header. The cursor is encoded
+	 * with rawurlencode() so a reserved character cannot split the query.
+	 *
+	 * @param string $feed_type
+	 * @param string $since          Cursor from the last successful poll.
+	 * @param int    $min_confidence
+	 * @param bool   $ignore_breaker
+	 * @return array|WP_Error Decoded JSON object.
+	 */
+	public static function fetch_delta( $feed_type, $since, $min_confidence = 0, $ignore_breaker = false ) {
+		$since = trim( (string) $since );
+		if ( '' === $since ) {
+			return new WP_Error( 'tfwp_delta_cursor', 'A delta request needs the cursor from the last successful feed poll.' );
+		}
+		if ( ! $ignore_breaker && self::breaker_open( 'feed' ) ) {
+			return self::breaker_error( 'feed', 'Feed requests are paused' );
+		}
+
+		// The cursor is bound to min_confidence, trailer and max_entries.
+		// Country and AbuseIPDB filters are not bound to the cursor.
+		// max_entries is omitted here because the full download does not send it.
+		$query = array( 'trailer' => 1 );
+		if ( $min_confidence > 0 ) {
+			$query['min_confidence'] = $min_confidence;
+		}
+
+		$url = self::url( '/api/client/feed/' . rawurlencode( $feed_type ) . '/delta' );
+		if ( is_wp_error( $url ) ) {
+			return $url;
+		}
+		$url .= ( false === strpos( $url, '?' ) ? '?' : '&' ) . 'since=' . rawurlencode( $since );
+		$url  = add_query_arg( $query, $url );
+
+		$headers           = self::headers();
+		$headers['Accept'] = 'application/json';
+
+		$response = wp_remote_get(
+			$url,
+			array(
+				'headers'             => $headers,
+				'timeout'             => (int) apply_filters( 'tfwp_feed_timeout', 300 ),
+				'user-agent'          => self::user_agent(),
+				'redirection'         => 0,
+				'limit_response_size' => self::DELTA_RESPONSE_LIMIT + 1,
+			)
+		);
+
+		if ( is_wp_error( $response ) ) {
+			// A delta fault that will fall back to the full feed must not pause
+			// that full request in the same run.
+			return $response;
+		}
+
+		$code = (int) wp_remote_retrieve_response_code( $response );
+		if ( 200 !== $code ) {
+			$touch = in_array( $code, array( 401, 403, 429, 503 ), true );
+			return self::http_error( $code, $response, 'feed', (string) wp_remote_retrieve_body( $response ), 'tfwp_feed_http_', null, null, $touch );
+		}
+
+		$body = (string) wp_remote_retrieve_body( $response );
+		if ( strlen( $body ) > self::DELTA_RESPONSE_LIMIT ) {
+			return new WP_Error( 'tfwp_delta_too_large', 'The feed delta was larger than the plugin will parse.' );
+		}
+
+		$decoded = json_decode( $body, true );
+		if ( ! is_array( $decoded ) ) {
+			return new WP_Error( 'tfwp_delta_json', 'The feed delta was not JSON.' );
+		}
+
+		self::breaker_reset( 'feed' );
+
+		$decoded['_headers'] = self::feed_headers( $response );
+		$decoded['_etag']    = (string) wp_remote_retrieve_header( $response, 'etag' );
+		return $decoded;
+	}
+
+	/**
+	 * Optional 0.3.2 feed headers. A 0.3.1 server sends none of them.
+	 *
+	 * @param array $response
+	 * @return array{contract:string,generation:string,cursor:string,delta:string,membership_hash:string}
+	 */
+	public static function feed_headers( $response ) {
 		return array(
-			'status'  => 200,
-			'etag'    => (string) wp_remote_retrieve_header( $response, 'etag' ),
-			'file'    => $destination,
-			'trailer' => '' !== (string) wp_remote_retrieve_header( $response, 'x-feed-trailer' ),
+			'contract'        => (string) wp_remote_retrieve_header( $response, 'x-feed-contract' ),
+			'generation'      => (string) wp_remote_retrieve_header( $response, 'x-feed-generation' ),
+			'cursor'          => (string) wp_remote_retrieve_header( $response, 'x-feed-cursor' ),
+			'delta'           => (string) wp_remote_retrieve_header( $response, 'x-feed-delta' ),
+			'membership_hash' => strtolower( (string) wp_remote_retrieve_header( $response, 'x-feed-membership-hash' ) ),
 		);
 	}
 
@@ -478,7 +584,7 @@ class TFWP_API {
 	 * @param string $code_prefix
 	 * @return WP_Error
 	 */
-	private static function http_error( $code, $response, $bucket, $body = '', $code_prefix = 'tfwp_http_', $save_breaker = null, $report_state = null ) {
+	private static function http_error( $code, $response, $bucket, $body = '', $code_prefix = 'tfwp_http_', $save_breaker = null, $report_state = null, $touch_breaker = true ) {
 		$detail      = 'feed' === $bucket ? self::detail_from_body( $body ) : '';
 		$retry_after = self::retry_after( $response );
 
@@ -501,11 +607,13 @@ class TFWP_API {
 			$message .= ' Server said: ' . $detail;
 		}
 
-		if ( 429 === $code || ( 503 === $code && $retry_after > 0 ) ) {
-			// Told to wait: wait exactly that long, and do not count it as a fault.
-			self::breaker_pause( $bucket, $retry_after > 0 ? $retry_after : self::DEFAULT_RETRY_AFTER, $message, $save_breaker, $report_state );
-		} else {
-			self::breaker_fail( $bucket, $message, $save_breaker, $report_state );
+		if ( $touch_breaker ) {
+			if ( 429 === $code || ( 503 === $code && $retry_after > 0 ) ) {
+				// Told to wait: wait exactly that long, and do not count it as a fault.
+				self::breaker_pause( $bucket, $retry_after > 0 ? $retry_after : self::DEFAULT_RETRY_AFTER, $message, $save_breaker, $report_state );
+			} else {
+				self::breaker_fail( $bucket, $message, $save_breaker, $report_state );
+			}
 		}
 
 		$data = array(

@@ -201,11 +201,11 @@ visitors that may not run; add `wp tfwp heartbeat` to a real cron entry. The
 kill switch stops the heartbeat, and so does a server that predates it
 (`wp tfwp heartbeat` says which).
 
-Host uptime is optional. A Windows site, a host that hides `/proc/uptime`, or a
-value the plugin will not send, still checks in. The absence of
-`uptime_seconds` is not a failed heartbeat. `wp tfwp heartbeat --show` prints
-the body that would be sent, including those two fields only when both are
-present.
+Host uptime is optional. A Windows site, a host that hides both `/proc/uptime`
+and `/proc/stat`, or a value the plugin will not send, still checks in. The
+absence of `uptime_seconds` is not a failed heartbeat. `wp tfwp heartbeat --show`
+prints the body that would be sent, including those two fields only when both
+are present. A failed send is tried once more.
 
 ## Health-report sharing says unavailable
 
@@ -219,12 +219,15 @@ See [Optional health report](operations.md#optional-health-report).
 ## Plugin updates do not appear
 
 Updates come from the public GitHub Releases, not from this site's database and
-not from wordpress.org. Threatfeed → Diagnostics → *Check for an
-update* skips the 12-hour cache and does not install anything. If GitHub cannot
-be reached, the last known release stays on screen.
-`define( 'TFWP_DISABLE_UPDATES', true );` stops the check. A site whose WP-Cron
-never runs does not install automatic updates until an administrator does.
-See [Updates](operations.md#updates).
+not from wordpress.org. The default channel is the latest full release, so a
+GitHub prerelease stays hidden until Settings → Release channel is set to
+Pre-release, or `TFWP_RELEASE_CHANNEL` is `prerelease` in `wp-config.php`.
+Threatfeed → Diagnostics → *Check for an update* skips the 12-hour cache and
+does not install anything. If GitHub cannot be reached, the last known release
+stays on screen. `define( 'TFWP_DISABLE_UPDATES', true );` stops the check. A
+site whose WP-Cron never runs does not install automatic updates until an
+administrator does. Auto-updates are a separate switch from the release
+channel. See [Updates](operations.md#updates).
 
 ## An attacker I banned is not blocked on my other sites
 

@@ -30,9 +30,11 @@ class TFWP_CLI {
 	 * Downloads the blocklist feed and rebuilds the local table.
 	 *
 	 * Without --force the stored ETag is sent, so an unchanged feed costs a 304
-	 * and nothing else. That is what a cron entry wants. With --force the feed is
-	 * downloaded and reimported whatever the ETag says, which is how you rebuild a
-	 * table that was truncated or dropped underneath the plugin.
+	 * and nothing else. When the server offers a cursor and this site still holds
+	 * a verified private feed copy, the next poll asks for a delta. An older
+	 * server still returns the full feed. That is what a cron entry wants. With --force
+	 * the feed is downloaded and reimported whatever the ETag says, which is how
+	 * you rebuild a table that was truncated or dropped underneath the plugin.
 	 *
 	 * Either way a sync that is already running is left alone and this exits with
 	 * a "busy" warning: a second concurrent import would fight the first over the

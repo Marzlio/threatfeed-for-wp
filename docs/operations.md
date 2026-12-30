@@ -14,13 +14,15 @@ site that has quietly stopped working looks like a site having a quiet day.
 What is sent is a small set of numbers and flags, plus what identifies the site
 so the server can tell it apart and not block it: the hostname, the server's own
 address, whether trusted proxies are declared, their ranges and the forwarded
-header. Nothing about visitors, users or content. On Linux, when `/proc/uptime` can be
-read, two more fields are included: `uptime_seconds`, the whole seconds the
+header. Nothing about visitors, users or content. On Linux, when host uptime can
+be read, two more fields are included: `uptime_seconds`, the whole seconds the
 host has been up (0 to 2147483647), and `uptime_scope` set to `host`. That is
-the machine's uptime, not how long the PHP request has been running. If the
-file cannot be read, the value is unusable, or the two fields would make the
-status larger than the server keeps, both are left out and the rest of the
-check-in is unchanged. There is no separate setting for them.
+the machine's uptime, not how long the PHP request has been running. The first
+source is `/proc/uptime`. If that file is hidden or unreadable, the plugin uses
+`btime` from `/proc/stat` when that yields a reliable value. If neither source
+works, the value is unusable, or the two fields would make the status larger
+than the server keeps, both are left out and the rest of the check-in is
+unchanged. There is no separate setting for them.
 
 The plugin targets 40 fields and 4096 bytes for older receivers. Updated
 central servers reserve two additional slots for uptime but keep the same byte
@@ -30,9 +32,10 @@ limit. Inspect the payload locally before sending it.
 wp tfwp heartbeat --show
 ```
 
-`wp tfwp heartbeat` sends one now. The kill switch stops it along with
-everything else. A Threatfeed server that predates heartbeats is detected once
-and left alone for a day. To switch it off:
+`wp tfwp heartbeat` sends one now. A failed attempt is retried once, still off
+the request path. The kill switch stops it along with everything else. A
+Threatfeed server that predates heartbeats is detected once and left alone for
+a day; that answer is not retried. To switch it off:
 
 ```php
 add_filter( 'tfwp_heartbeat_enabled', '__return_false' );
@@ -122,7 +125,10 @@ Notes that matter:
 - Only one sync, one report flush and one export run at a time. A second one
   started while the first is running says so and exits; that is not an error.
 - `wp tfwp sync` without `--force` sends the stored ETag, so an unchanged feed
-  costs a 304 and nothing else. Hourly is cheap. Use `--force` only to rebuild.
+  costs a 304 and nothing else. When the server offers a cursor and this site
+  still holds a verified private feed copy, the next poll asks for a delta.
+  An older server still gets the full download. Hourly is cheap. Use `--force`
+  only to rebuild. See [Blocklist delta](#blocklist-delta).
 - WP-CLI commands are never treated as visitor traffic, so a banned address in
   the table can never stop the site's own maintenance work.
 - If you drive the event queue with `wp cron event run`, the sync interval comes
@@ -209,11 +215,19 @@ the public repository is a separate step that is not part of an ordinary update.
 
 - **Checking.** Whenever WordPress checks for plugin updates (about twice a day,
   and when you open the Plugins or Updates screen), the plugin asks GitHub for
-  the latest release and compares versions. A newer one appears as an ordinary
-  "update available" notice.
+  the release this site's channel allows and compares versions. A newer one
+  appears as an ordinary "update available" notice.
+- **Channel.** Settings → Release channel defaults to **Full release**, which
+  is GitHub's latest non-prerelease. **Pre-release** lets that site see the
+  newest GitHub release, including a candidate. The saved channel is stored
+  separately from `TFWP_RELEASE_CHANNEL`, so removing the constant returns the
+  site to the saved value. On multisite the channel is one network-wide
+  setting that only a network administrator can change. Leave most sites on
+  full release.
 - **Installing.** Click *update now*, or use the standard *Enable auto-updates*
   link on the Plugins screen to have WordPress install new versions by itself.
-  Auto-updates are off until you enable them.
+  Auto-updates are off until you enable them, and they stay independent of the
+  release channel.
 - **What is installed.** The `threatfeed-wp.zip` attached to the release, never
   GitHub's automatic source archive. It is compared with the
   `threatfeed-wp.zip.sha256` published beside it, and a download that does not
@@ -242,3 +256,72 @@ WordPress's, so such a site updates only when an administrator clicks.
 
 The download is trusted because it comes from the release over HTTPS. The
 plugin does not verify a signature or checksum on the zip.
+
+## Blocklist delta
+
+A changed feed used to mean downloading the whole list again, about 6 MB and
+400,000 lines. An unchanged feed is still a 304 from the stored ETag. A 0.3.1
+server that sends none of the new headers keeps working that way.
+
+Full sync and recovery downloads send `X-Feed-Want-Delta: 1`. A 0.3.2 server
+then also sends `X-Feed-Contract: threatfeed.feed.delta.v1`,
+`X-Feed-Generation`, `X-Feed-Cursor`, `X-Feed-Delta` and
+`X-Feed-Membership-Hash` on the full feed. After a verified download the
+plugin stores the ETag, generation, cursor and membership hash. An opted-in
+200 without a cursor still installs the new body, stores its ETag, and clears
+the old cursor and hash. An opted-in 304 without a cursor keeps the local
+list. The next poll uses the full feed until a cursor arrives. The next poll with a cursor is
+`GET /api/client/feed/{feed_type}/delta?since=<cursor>` with the same
+`min_confidence` and `trailer` as the full download. The client key stays in
+the Authorization header. The cursor is encoded with `rawurlencode()`.
+`?token=` is not used.
+
+The JSON body uses contract `threatfeed.feed.delta.v1` and one of three modes:
+
+- **unchanged.** Keep the local list after the local membership hash matches.
+  `entry_count` may be null. The imported row count is not compared, because
+  over-broad CIDRs and unparsable values are skipped on import. Store the new
+  `etag`, `cursor` and membership hash in both sync state and the cache
+  metadata, keeping the verified content hash.
+- **delta.** Apply `removed` then `added` to the private feed copy. Confirm
+  the local count equals `entry_count` when that value is present, and confirm
+  the membership hash. Only then import the result and store `etag`, `cursor`
+  and `generation`. If the count or hash does not match, the patched list is
+  discarded and the full feed is downloaded. A removed entry this site does
+  not hold, or an added entry it already holds, is refused.
+- **full.** Download `GET /api/client/feed/{feed_type}` without
+  `If-None-Match`, still sending `X-Feed-Want-Delta: 1`. Do not apply
+  `added` or `removed`. Do not store the JSON ETag as a validator.
+
+The membership hash trims each line, drops blank and `#` lines, removes
+duplicates, sorts bytewise, ends every line with a newline, and is the
+SHA-256 lowercase hex of that text. The sort is done in fixed-size chunks
+on disk so a large feed does not have to fit in memory. If those temporary
+files cannot be written, the previous list is kept. A change to the client's stored country
+or AbuseIPDB filters is not a cursor mismatch; those filters are not bound
+to the cursor. The server returns a normal delta or `unchanged` for the new
+list. A cold opted-in download may wait for the first byte until the origin
+cache is built; the feed timeout covers that wait.
+
+If the delta request fails or the JSON is unusable, the plugin falls back to
+the full feed in the same run, except after 401, 403, 429, 503 or an open
+circuit breaker. That includes 410, 413, 414, 500, truncation and timeouts.
+A delta 429 or 503 backs off, following `Retry-After` when it is sent, and
+keeps the current list and cursor. A recovery full download omits
+`If-None-Match` so a 304 cannot leave the site on a stale list. `mode=full`
+does not store the returned ETag as a validator.
+
+The membership hash of a full download is checked before the live table is
+swapped. A mismatch keeps the previous table, ETag, cursor and cache. A 0.3.1
+server that sends no membership hash is imported without building that hash.
+
+A 304 with no usable private cache is not treated as a hash mismatch. When no
+private cache can be kept, the stored ETag is enough, and a stored membership
+hash is compared when one exists. If a cache is possible but missing, one
+recovery download is allowed.
+
+The feed copy is kept only in a private directory, one file per site, with the
+ETag, confidence floor and a content hash stored beside it. Those are checked
+before the copy is used. If no private directory is writable, the plugin does
+not keep a cache under `wp-content/uploads` and downloads the full feed
+instead. The copy is removed on uninstall.

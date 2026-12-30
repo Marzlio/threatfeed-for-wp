@@ -7,6 +7,8 @@ define( 'TFWP_FILE', '/var/www/html/wp-content/plugins/threatfeed-wp/threatfeed-
 
 $transients = array();
 $http_calls = 0;
+$http_urls  = array();
+$http_list  = null;
 $http_body  = array(
 	'tag_name'   => 'v0.1.6',
 	'html_url'   => 'https://github.com/Marzlio/threatfeed-for-wp/releases/tag/v0.1.6',
@@ -18,6 +20,13 @@ $http_body  = array(
 		),
 	),
 );
+
+class TFWP_Settings {
+	public static $channel = 'full';
+	public static function release_channel() {
+		return ( 'prerelease' === self::$channel ) ? 'prerelease' : 'full';
+	}
+}
 
 function plugin_basename( $file ) {
 	return 'threatfeed-wp/threatfeed-wp.php';
@@ -48,9 +57,11 @@ function delete_site_transient( $key ) {
 	return true;
 }
 function wp_safe_remote_get( $url, $args = array() ) {
-	global $http_calls, $http_body;
+	global $http_calls, $http_body, $http_urls, $http_list;
 	++$http_calls;
-	return array( 'body' => json_encode( $http_body ), 'response' => array( 'code' => 200 ) );
+	$http_urls[] = $url;
+	$body        = ( is_array( $http_list ) && false !== strpos( $url, '/releases?' ) ) ? $http_list : $http_body;
+	return array( 'body' => json_encode( $body ), 'response' => array( 'code' => 200 ) );
 }
 function wp_remote_retrieve_response_code( $response ) {
 	global $http_fail;
@@ -99,6 +110,7 @@ $transient = (object) array(
 echo "== stale cache must not hide a newer GitHub release on a real check ==\n";
 $after = TFWP_Updater::inject( $transient );
 check( 'GitHub was contacted despite a warm cache', $http_calls >= 1 );
+check( 'the default channel asks GitHub for the latest full release', isset( $http_urls[0] ) && false !== strpos( $http_urls[0], '/releases/latest' ) );
 check( 'newer release is offered in response', isset( $after->response['threatfeed-wp/threatfeed-wp.php'] ) );
 check(
 	"the offered update carries the plugin icon",
@@ -243,6 +255,113 @@ if ( function_exists( 'sodium_crypto_sign_keypair' ) ) {
 unlink( $zip );
 check( 'a download that is not ours is left to WordPress', false === TFWP_Updater::verified_download( false, 'https://downloads.wordpress.org/plugin/x.zip', null, array( 'plugin' => $file ) ) );
 check( 'and so is another plugin from our releases', false === TFWP_Updater::verified_download( false, 'https://github.com/Marzlio/threatfeed-for-wp/releases/download/v9/threatfeed-wp.zip', null, array( 'plugin' => 'other/other.php' ) ) );
+
+echo "== release channel ==\n";
+$zip = static function ( $tag ) {
+	return array(
+		'name'                 => 'threatfeed-wp.zip',
+		'browser_download_url' => 'https://github.com/Marzlio/threatfeed-for-wp/releases/download/' . $tag . '/threatfeed-wp.zip',
+	);
+};
+$releases = array(
+	array(
+		'tag_name'   => 'v0.3.2-rc.1',
+		'prerelease' => true,
+		'draft'      => false,
+		'html_url'   => 'https://github.com/Marzlio/threatfeed-for-wp/releases/tag/v0.3.2-rc.1',
+		'assets'     => array( $zip( 'v0.3.2-rc.1' ) ),
+	),
+	array(
+		'tag_name'   => 'v0.3.1',
+		'prerelease' => false,
+		'draft'      => false,
+		'html_url'   => 'https://github.com/Marzlio/threatfeed-for-wp/releases/tag/v0.3.1',
+		'assets'     => array( $zip( 'v0.3.1' ) ),
+	),
+	array(
+		'tag_name'   => 'v0.3.3-rc.1',
+		'prerelease' => true,
+		'draft'      => true,
+		'assets'     => array( $zip( 'v0.3.3-rc.1' ) ),
+	),
+);
+$full = TFWP_Updater::pick_release( $releases, 'full' );
+$pre  = TFWP_Updater::pick_release( $releases, 'prerelease' );
+check( 'the full channel ignores a prerelease', is_array( $full ) && '0.3.1' === $full['version'] );
+check( 'the pre-release channel sees the newest candidate', is_array( $pre ) && '0.3.2-rc.1' === $pre['version'] );
+check( 'a draft is never chosen', is_array( $pre ) && '0.3.3-rc.1' !== $pre['version'] );
+
+$releases[] = array(
+	'tag_name'   => 'v0.3.2',
+	'prerelease' => false,
+	'draft'      => false,
+	'assets'     => array( $zip( 'v0.3.2' ) ),
+);
+$pre = TFWP_Updater::pick_release( $releases, 'prerelease' );
+check( 'a newer full release wins over an older candidate', is_array( $pre ) && '0.3.2' === $pre['version'] );
+
+TFWP_Settings::$channel = 'prerelease';
+$http_list              = $releases;
+$http_urls              = array();
+$http_calls             = 0;
+$transients             = array();
+$reset->setValue( null, false );
+$offer = TFWP_Updater::offer( false, array(), 'threatfeed-wp/threatfeed-wp.php' );
+check( 'a pre-release site lists GitHub releases', isset( $http_urls[0] ) && false !== strpos( $http_urls[0], '/releases?' ) );
+check( 'and is offered the newest eligible version', is_array( $offer ) && '0.3.2' === $offer['version'] );
+TFWP_Settings::$channel = 'full';
+$http_list              = null;
+
+echo "== forget_cache clears a stale offer ==\n";
+$transients = array(
+	'tfwp_github_release' => array(
+		'version' => '0.3.2-rc.1',
+		'zip'     => 'https://example.com/threatfeed-wp.zip',
+		'channel' => 'prerelease',
+	),
+	'update_plugins'      => (object) array(
+		'response'  => array(
+			$file => (object) array(
+				'new_version' => '0.3.2-rc.1',
+				'package'     => 'https://example.com/threatfeed-wp.zip',
+			),
+		),
+		'no_update' => array(),
+	),
+);
+TFWP_Settings::$channel = 'full';
+TFWP_Updater::forget_cache();
+$cached = get_site_transient( 'tfwp_github_release' );
+check( 'the GitHub cache is gone or belongs to the full channel', false === $cached || ( is_array( $cached ) && ( ! isset( $cached['channel'] ) || 'full' === $cached['channel'] ) && '0.3.2-rc.1' !== $cached['version'] ) );
+$offered = isset( $transients['update_plugins']->response[ $file ]->new_version ) ? $transients['update_plugins']->response[ $file ]->new_version : '';
+check( 'the stale prerelease offer is gone', '0.3.2-rc.1' !== $offered );
+
+echo "== channel change without a settings save ==\n";
+$file = 'threatfeed-wp/threatfeed-wp.php';
+TFWP_Settings::$channel = 'full';
+$transients             = array(
+	'tfwp_github_release' => array(
+		'version' => '9.9.9-rc.1',
+		'zip'     => 'https://example.com/threatfeed-wp.zip',
+		'channel' => 'prerelease',
+	),
+);
+$reset->setValue( null, false );
+$stored = (object) array(
+	'response'  => array(
+		$file => (object) array(
+			'new_version'  => '9.9.9-rc.1',
+			'package'      => 'https://example.com/threatfeed-wp.zip',
+			'tfwp_channel' => 'prerelease',
+		),
+	),
+	'no_update' => array(),
+);
+$read = TFWP_Updater::inject_on_read( $stored );
+check( 'a full channel read drops a stored prerelease offer', empty( $read->response[ $file ] ) );
+$injected = TFWP_Updater::inject( $stored );
+$offered  = isset( $injected->response[ $file ]->new_version ) ? $injected->response[ $file ]->new_version : '';
+check( 'a full channel check does not keep offering 9.9.9-rc.1', '9.9.9-rc.1' !== $offered );
 
 echo "== changelog sections ==\n";
 $doc = "# Changelog\n\nintro\n\n## 0.2.0\n\n- two\n\n### Changed\n\n- x\n\n## 0.1.9\n\n- one\n";

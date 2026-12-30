@@ -353,6 +353,26 @@ class TFWP_Admin {
 
 		TFWP_Settings::set( 'min_confidence', self::clamp( $post, 'tfwp_min_confidence', TFWP_Settings::min_confidence(), 0, 100 ) );
 
+		$can_set_channel = ! ( function_exists( 'is_multisite' ) && is_multisite() ) || current_user_can( 'manage_network' );
+		if ( $can_set_channel ) {
+			$channel          = ( isset( $post['tfwp_release_channel'] ) && 'prerelease' === $post['tfwp_release_channel'] ) ? 'prerelease' : 'full';
+			$previous_saved   = TFWP_Settings::saved_release_channel();
+			$previous_channel = TFWP_Settings::release_channel();
+			TFWP_Settings::set_release_channel( $channel );
+			if ( TFWP_Settings::release_channel() !== $previous_channel || TFWP_Settings::saved_release_channel() !== $previous_saved ) {
+				TFWP_Updater::forget_cache();
+				$notices[] = self::notice(
+					'success',
+					'prerelease' === TFWP_Settings::saved_release_channel()
+						? 'The saved release channel is pre-release. Auto-updates are unchanged.'
+						: 'The saved release channel is full release. Auto-updates are unchanged.'
+				);
+			}
+		}
+		if ( defined( 'TFWP_RELEASE_CHANNEL' ) && TFWP_RELEASE_CHANNEL ) {
+			$notices[] = self::notice( 'warning', 'TFWP_RELEASE_CHANNEL is set in wp-config.php and wins over the saved channel. Removing the constant returns the site to the saved value.' );
+		}
+
 		$intervals = TFWP_Install::sync_intervals();
 		$interval  = isset( $post['tfwp_sync_interval'] ) ? (string) $post['tfwp_sync_interval'] : '';
 		if ( ! array_key_exists( $interval, $intervals ) ) {
@@ -2825,7 +2845,7 @@ class TFWP_Admin {
 			echo '<p><strong>Check-ins are off.</strong> They need a working connection to the Threatfeed server, and stop while the kill switch is on.</p>';
 		}
 
-		echo '<p class="description">A check-in tells the Threatfeed server this site is alive and how it is doing: the plugin version, the mode, and counts such as the size of the blocklist and the report queue. So that the server can tell which site this is and not block it, it also says the site\'s hostname, the server\'s own address and the proxy setup. On a Linux host whose uptime can be read, it sends how many whole seconds that machine has been up. Nothing about visitors, users or content is in it. It is not a report: no attacker address travels in a check-in, and blocking, syncing and reporting do not wait for it.</p>';
+		echo '<p class="description">A check-in tells the Threatfeed server this site is alive and how it is doing: the plugin version, the mode, and counts such as the size of the blocklist and the report queue. So that the server can tell which site this is and not block it, it also says the site\'s hostname, the server\'s own address and the proxy setup. On a Linux host whose uptime can be read, it sends how many whole seconds that machine has been up. Nothing about visitors, users or content is in it. It is not a report: no attacker address travels in a check-in, and blocking, syncing and reporting do not wait for it. A failed check-in is tried once more.</p>';
 
 		self::card_close();
 	}
@@ -2900,7 +2920,11 @@ class TFWP_Admin {
 		self::list_row( 'State', $state );
 		self::list_row( 'Installed', esc_html( $status['installed'] ) );
 		self::list_row( 'Latest release', esc_html( ( '' === $status['latest'] ) ? 'unknown' : $status['latest'] ) );
-		self::list_row( 'Release channel', '<a href="https://github.com/Marzlio/threatfeed-for-wp/releases" target="_blank" rel="noopener noreferrer">GitHub releases</a>' );
+		self::list_row(
+			'Release channel',
+			esc_html( ( isset( $status['channel'] ) && 'prerelease' === $status['channel'] ) ? 'Pre-release' : 'Full release' )
+			. ' · <a href="https://github.com/Marzlio/threatfeed-for-wp/releases" target="_blank" rel="noopener noreferrer">GitHub releases</a>'
+		);
 		echo '</ul>';
 
 		if ( '' !== $status['error'] ) {
@@ -3255,6 +3279,30 @@ class TFWP_Admin {
 		);
 
 		self::row_select( 'Sync interval', 'tfwp_sync_interval', TFWP_Install::sync_intervals(), (string) $settings['sync_interval'], 'Changing this rebuilds the scheduled event, because an existing event keeps the interval it was created with.' );
+
+		$channel_note = 'Leave this on Full release unless this site is meant to try a candidate. Auto-updates stay a separate switch on the Plugins screen.';
+		if ( function_exists( 'is_multisite' ) && is_multisite() ) {
+			$channel_note = 'This is one network-wide channel. Only a network administrator can change it. Auto-updates stay a separate switch on the Plugins screen.';
+		}
+		if ( defined( 'TFWP_RELEASE_CHANNEL' ) && TFWP_RELEASE_CHANNEL ) {
+			$channel_note = 'TFWP_RELEASE_CHANNEL is set in wp-config.php and currently wins. The saved channel below is kept separately, so removing the constant does not leave the site opted in. Effective channel: ' . TFWP_Settings::release_channel() . '.';
+		}
+		if ( function_exists( 'is_multisite' ) && is_multisite() && ! current_user_can( 'manage_network' ) ) {
+			echo '<tr><th scope="row">Release channel' . TFWP_Help::button( 'tfwp_release_channel' ) . '</th><td>'; // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped -- button() escapes.
+			echo esc_html( 'prerelease' === TFWP_Settings::saved_release_channel() ? 'Pre-release' : 'Full release' );
+			echo '<p class="description">' . esc_html( $channel_note ) . '</p></td></tr>';
+		} else {
+			self::row_select(
+				'Release channel',
+				'tfwp_release_channel',
+				array(
+					'full'       => 'Full release: the latest stable GitHub release',
+					'prerelease' => 'Pre-release: the newest GitHub release, including candidates',
+				),
+				TFWP_Settings::saved_release_channel(),
+				$channel_note
+			);
+		}
 
 		echo '</tbody></table>';
 

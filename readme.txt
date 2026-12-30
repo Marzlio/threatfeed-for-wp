@@ -3,7 +3,7 @@ Tags: security, firewall, blocklist, two-factor, login security
 Requires at least: 5.8
 Tested up to: 7.1
 Requires PHP: 7.4
-Stable tag: 0.3.1
+Stable tag: 0.3.2
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -112,6 +112,9 @@ Unsupported endpoints back off for a day. Existing heartbeat, protection and loc
 
 == Changelog ==
 
+= 0.3.2 =
+Sites stay on the latest full release unless pre-release is enabled. Auto-updates stay a separate switch. The heartbeat can report host uptime when `/proc/uptime` is hidden, and a failed check-in is tried once more. A changed blocklist can be fetched as a delta when the server offers one.
+
 = 0.3.1 =
 A country header is now read only from a declared trusted proxy. The kill switch no longer switches two-factor codes off, and disabling two-factor takes a current code. The heartbeat includes the site's hostname, server address and proxy setup, never visitor addresses. Blocklist lookups are faster, a stuck report batch no longer stops newer reports, and updates must match their published checksum. See CHANGELOG.md for the full list.
 
@@ -187,6 +190,9 @@ Download diagnostics now includes up to 32 recent feed checks and 32 report batc
 The full notes for every version are in CHANGELOG.md and under Threatfeed → Documentation → Changelog.
 
 == Upgrade Notice ==
+
+= 0.3.2 =
+Release channel stays on the latest full release unless you opt in to pre-release. Auto-updates are unchanged. Nothing else needs doing after updating.
 
 = 0.3.1 =
 If you use a country header, list your proxy in TFWP_TRUSTED_PROXIES or the header is ignored. The kill switch no longer switches two-factor codes off. The heartbeat now identifies this site by hostname and server address.

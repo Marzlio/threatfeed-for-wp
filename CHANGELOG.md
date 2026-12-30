@@ -5,6 +5,15 @@ those notes are what a site shows under "View details" before it updates. Keep
 the entries short and written for a site owner: what changes for them, and what
 stays off until they switch it on.
 
+## 0.3.2
+
+Protection settings stay as they are. Four things behave differently:
+
+- Sites stay on the latest full release unless Release channel is set to Pre-release. Auto-updates remain a separate switch.
+- The heartbeat can still report host uptime when `/proc/uptime` is hidden, using `/proc/stat` when that is reliable. Nothing about visitors is sent.
+- A failed heartbeat is tried once more. A server with no heartbeat endpoint is still left alone.
+- When the Threatfeed server offers a blocklist delta, only the changes are downloaded. Older servers still send the full list.
+
 ## 0.3.1
 
 Protection settings stay as they are. Three things behave differently, so check them after updating:

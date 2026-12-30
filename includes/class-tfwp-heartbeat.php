@@ -15,15 +15,17 @@
  * trusted-proxy header and ranges), so that it can be allowed through a
  * firewall without guessing.
  *
- * On Linux, when `/proc/uptime` can be read, two more fields go in: how many
+ * On Linux, when host uptime can be read, two more fields go in: how many
  * whole seconds the host has been up, and the scope `host`. That number is the
- * machine's uptime, not how long this PHP request has been running. If the
- * file cannot be read, the value is out of range, or the two fields would push
- * the status past 40 keys or 4096 bytes, neither field is sent.
+ * machine's uptime, not how long this PHP request has been running. The first
+ * source is `/proc/uptime`. If that file is hidden or unreadable, `/proc/stat`
+ * `btime` is used when it yields a reliable value. If neither source works,
+ * the value is out of range, or the two fields would push the status past 40
+ * keys or 4096 bytes, neither field is sent. Nothing about visitors is read.
  *
- * It is the least important call the plugin makes, and behaves like it: one
- * short request, off the request path, never retried, and silent on a server
- * that does not have the endpoint yet.
+ * It is the least important call the plugin makes, and behaves like it: a
+ * short request, off the request path, retried once after a failed attempt,
+ * and silent on a server that does not have the endpoint yet.
  */
 
 if ( ! defined( 'ABSPATH' ) ) {
@@ -93,25 +95,84 @@ class TFWP_Heartbeat {
 			return self::result( false, 'This Threatfeed server has no heartbeat endpoint; it will be tried again tomorrow.' );
 		}
 
-		$response = TFWP_API::heartbeat( self::payload() );
+		$payload  = self::payload();
+		$response = self::dispatch( $payload );
+
+		if ( is_wp_error( $response ) && self::should_retry( $response ) ) {
+			self::record_failure( $response );
+			$delay = (int) apply_filters( 'tfwp_heartbeat_retry_delay', 1 );
+			if ( $delay > 0 ) {
+				sleep( min( 5, $delay ) );
+			}
+			$response = self::dispatch( $payload );
+		}
 
 		if ( is_wp_error( $response ) ) {
-			$data = $response->get_error_data();
-			if ( is_array( $data ) && isset( $data['status'] ) && in_array( (int) $data['status'], array( 404, 405 ), true ) ) {
+			if ( self::is_unsupported( $response ) ) {
+				$data = $response->get_error_data();
+				$code = is_array( $data ) && isset( $data['status'] ) ? (int) $data['status'] : 404;
 				// An older server. Not an error, and not worth asking every
-				// fifteen minutes.
+				// fifteen minutes. Do not retry: the endpoint will still be missing.
 				set_transient( self::UNSUPPORTED_KEY, 1, DAY_IN_SECONDS );
-				return self::result( false, 'This Threatfeed server has no heartbeat endpoint yet.', 'HTTP ' . (int) $data['status'] );
+				return self::result( false, 'This Threatfeed server has no heartbeat endpoint yet.', 'HTTP ' . $code );
 			}
-			$status  = is_array( $data ) ? (int) ( $data['status'] ?? 0 ) : 0;
-			$outcome = ( $status >= 400 && $status <= 599 ) ? 'HTTP ' . $status : 'error';
-			if ( false !== strpos( $response->get_error_message(), 'cURL error 28:' ) ) {
-				$outcome = 'timeout';
-			}
-			return self::result( false, $response->get_error_message(), $outcome );
+			return self::record_failure( $response );
 		}
 
 		return self::result( true, 'Heartbeat sent.' );
+	}
+
+	/**
+	 * One heartbeat POST. Callers decide whether a failure is retried.
+	 *
+	 * @param array $payload
+	 * @return array|WP_Error
+	 */
+	private static function dispatch( array $payload ) {
+		return TFWP_API::heartbeat( $payload );
+	}
+
+	/**
+	 * True when the server answered that it has no heartbeat endpoint.
+	 *
+	 * @param WP_Error $error
+	 * @return bool
+	 */
+	private static function is_unsupported( $error ) {
+		$data = $error->get_error_data();
+		return is_array( $data ) && isset( $data['status'] ) && in_array( (int) $data['status'], array( 404, 405 ), true );
+	}
+
+	/**
+	 * Retry a timeout or a transient fault once. Do not retry a missing
+	 * endpoint, a rejected key, or a throttle.
+	 *
+	 * @param WP_Error $error
+	 * @return bool
+	 */
+	private static function should_retry( $error ) {
+		if ( self::is_unsupported( $error ) ) {
+			return false;
+		}
+		$data = $error->get_error_data();
+		if ( is_array( $data ) && isset( $data['status'] ) && in_array( (int) $data['status'], array( 401, 403, 429 ), true ) ) {
+			return false;
+		}
+		return true;
+	}
+
+	/**
+	 * @param WP_Error $response
+	 * @return array {sent:bool, message:string}
+	 */
+	private static function record_failure( $response ) {
+		$data    = $response->get_error_data();
+		$status  = is_array( $data ) ? (int) ( $data['status'] ?? 0 ) : 0;
+		$outcome = ( $status >= 400 && $status <= 599 ) ? 'HTTP ' . $status : 'error';
+		if ( false !== strpos( $response->get_error_message(), 'cURL error 28:' ) ) {
+			$outcome = 'timeout';
+		}
+		return self::result( false, $response->get_error_message(), $outcome );
 	}
 
 	/**
@@ -264,16 +325,21 @@ class TFWP_Heartbeat {
 	}
 
 	/**
-	 * Host uptime from a readable Linux `/proc/uptime`.
+	 * Host uptime from Linux procfs.
 	 *
-	 * The first field is seconds since the machine booted. An unreadable file,
-	 * a warning, or a value outside 0..2147483647 yields an empty array, and
-	 * the caller then sends neither uptime field.
+	 * `/proc/uptime` is preferred. When that file is hidden, unreadable or
+	 * unusable, `/proc/stat` `btime` is tried. An empty array means neither
+	 * source produced a reliable host value, and the caller then sends neither
+	 * uptime field.
 	 *
 	 * @return array Empty, or uptime_seconds and uptime_scope.
 	 */
 	public static function host_uptime() {
-		return self::host_uptime_from( self::read_proc_uptime() );
+		$from_proc = self::host_uptime_from( self::read_proc_file( '/proc/uptime', 64 ) );
+		if ( $from_proc ) {
+			return $from_proc;
+		}
+		return self::host_uptime_from_stat( self::read_proc_stat_btime(), time() );
 	}
 
 	/**
@@ -295,6 +361,38 @@ class TFWP_Heartbeat {
 		}
 		return array(
 			'uptime_seconds' => (int) $digits,
+			'uptime_scope'   => 'host',
+		);
+	}
+
+	/**
+	 * Host uptime from `/proc/stat` when `/proc/uptime` cannot be used.
+	 *
+	 * `btime` is the Unix time the kernel recorded for boot. The uptime is
+	 * `$now - btime`. A missing line, a boot time in the future, or a value
+	 * outside 0..2147483647 yields an empty array.
+	 *
+	 * @param mixed $raw File contents, or anything else when the read failed.
+	 * @param int   $now Current Unix time.
+	 * @return array Empty, or uptime_seconds and uptime_scope.
+	 */
+	public static function host_uptime_from_stat( $raw, $now ) {
+		if ( ! is_string( $raw ) || '' === $raw || ! is_int( $now ) || $now < 1 ) {
+			return array();
+		}
+		if ( ! preg_match( '/^btime ([0-9]{1,12})\n/m', $raw, $match ) ) {
+			return array();
+		}
+		$btime = (int) $match[1];
+		if ( $btime < 1 || $btime > $now ) {
+			return array();
+		}
+		$seconds = $now - $btime;
+		if ( $seconds < 0 || $seconds > self::UPTIME_MAX_SECONDS ) {
+			return array();
+		}
+		return array(
+			'uptime_seconds' => $seconds,
 			'uptime_scope'   => 'host',
 		);
 	}
@@ -329,15 +427,55 @@ class TFWP_Heartbeat {
 	}
 
 	/**
-	 * Read at most 64 bytes of `/proc/uptime` without a warning.
+	 * Read a small procfs file without a warning.
 	 *
 	 * `is_readable()` and `file_get_contents()` warn when open_basedir hides
-	 * the path, and the file is absent on Windows. Either case is no uptime.
+	 * the path, and the files are absent on Windows. Either case is no uptime
+	 * from that source.
+	 *
+	 * @param string $path  Absolute procfs path.
+	 * @param int    $bytes Maximum bytes to read.
+	 * @return string
+	 */
+	/**
+	 * The `btime` line from `/proc/stat`, including its newline, or ''.
+	 *
+	 * The file is read a line at a time so a large CPU count cannot hide
+	 * `btime` behind a byte cap, and a truncated last line is never used.
 	 *
 	 * @return string
 	 */
-	private static function read_proc_uptime() {
-		$path = '/proc/uptime';
+	private static function read_proc_stat_btime() {
+		$path = '/proc/stat';
+		// phpcs:ignore WordPress.PHP.DevelopmentFunctions.error_log_set_error_handler -- a missing or restricted procfs must not warn on the heartbeat.
+		set_error_handler(
+			static function () {
+				return true;
+			}
+		);
+		$line = '';
+		try {
+			if ( ! is_readable( $path ) ) {
+				return '';
+			}
+			$handle = fopen( $path, 'rb' ); // phpcs:ignore WordPress.WP.AlternativeFunctions
+			if ( false === $handle ) {
+				return '';
+			}
+			while ( false !== ( $row = fgets( $handle ) ) ) { // phpcs:ignore WordPress.WP.AlternativeFunctions, Generic.CodeAnalysis.AssignmentInCondition.FoundInWhileCondition
+				if ( 0 === strpos( $row, 'btime ' ) ) {
+					$line = $row;
+					break;
+				}
+			}
+			fclose( $handle ); // phpcs:ignore WordPress.WP.AlternativeFunctions
+		} finally {
+			restore_error_handler();
+		}
+		return $line;
+	}
+
+	private static function read_proc_file( $path, $bytes ) {
 		// phpcs:ignore WordPress.PHP.DevelopmentFunctions.error_log_set_error_handler -- a missing or restricted procfs must not warn on the heartbeat.
 		set_error_handler(
 			static function () {
@@ -348,8 +486,8 @@ class TFWP_Heartbeat {
 			if ( ! is_readable( $path ) ) {
 				return '';
 			}
-			// phpcs:ignore WordPress.WP.AlternativeFunctions.file_get_contents_file_get_contents -- /proc/uptime is not a WordPress filesystem path.
-			$raw = file_get_contents( $path, false, null, 0, 64 );
+			// phpcs:ignore WordPress.WP.AlternativeFunctions.file_get_contents_file_get_contents -- procfs is not a WordPress filesystem path.
+			$raw = file_get_contents( $path, false, null, 0, max( 1, (int) $bytes ) );
 		} finally {
 			restore_error_handler();
 		}

@@ -14,6 +14,12 @@
  *
  * The repo is public, so no token is required. Define TFWP_DISABLE_UPDATES to
  * turn this off.
+ *
+ * GitHub's /releases/latest endpoint hides prereleases. A site on the default
+ * full channel still uses that endpoint. A site on the pre-release channel
+ * lists recent releases and is offered the newest one that carries the zip,
+ * whether that release is marked prerelease or not. Auto-updates are not
+ * decided here: WordPress still installs only when that site has enabled them.
  */
 
 if ( ! defined( 'ABSPATH' ) ) {
@@ -29,6 +35,7 @@ class TFWP_Updater {
 	const ERROR_KEY   = 'tfwp_github_release_error';
 	const CACHE_TTL   = 43200; // 12 hours — page-view reads only
 	const API_TIMEOUT = 15;
+	const LIST_LIMIT  = 1048576;
 
 	/**
 	 * Base64 Ed25519 public key releases are signed with. Empty until the owner
@@ -179,7 +186,7 @@ class TFWP_Updater {
 	/**
 	 * Installed vs GitHub latest, for the status screen.
 	 *
-	 * @return array{installed:string,latest:string,newer:bool,error:string,disabled:bool}
+	 * @return array{installed:string,latest:string,newer:bool,error:string,disabled:bool,channel:string}
 	 */
 	public static function status() {
 		$cached = self::cached();
@@ -200,7 +207,62 @@ class TFWP_Updater {
 			'newer'     => ( '' !== $latest && version_compare( $latest, TFWP_VERSION, '>' ) ),
 			'error'     => is_string( $error ) ? $error : '',
 			'disabled'  => defined( 'TFWP_DISABLE_UPDATES' ) && TFWP_DISABLE_UPDATES,
+			'channel'   => self::channel(),
 		);
+	}
+
+	/**
+	 * Drop the cached GitHub answer so the next check uses the current channel.
+	 */
+	public static function forget_cache() {
+		self::$memo     = null;
+		self::$memo_set = false;
+
+		$clear = static function () {
+			delete_site_transient( self::CACHE_KEY );
+			delete_site_transient( self::ERROR_KEY );
+			$updates = get_site_transient( 'update_plugins' );
+			if ( ! is_object( $updates ) ) {
+				return;
+			}
+			$plugin = plugin_basename( TFWP_FILE );
+			if ( isset( $updates->response ) && is_array( $updates->response ) ) {
+				unset( $updates->response[ $plugin ] );
+			}
+			if ( isset( $updates->no_update ) && is_array( $updates->no_update ) ) {
+				unset( $updates->no_update[ $plugin ] );
+			}
+			set_site_transient( 'update_plugins', $updates );
+		};
+
+		if ( function_exists( 'is_multisite' ) && is_multisite() && function_exists( 'get_sites' ) ) {
+			$sites = get_sites(
+				array(
+					'fields' => 'ids',
+					'number' => 0,
+				)
+			);
+			foreach ( (array) $sites as $site_id ) {
+				switch_to_blog( (int) $site_id );
+				$clear();
+				restore_current_blog();
+			}
+			return;
+		}
+
+		$clear();
+	}
+
+	/**
+	 * full or prerelease.
+	 *
+	 * @return string
+	 */
+	public static function channel() {
+		if ( class_exists( 'TFWP_Settings' ) ) {
+			return TFWP_Settings::release_channel();
+		}
+		return 'full';
 	}
 
 	/**
@@ -210,7 +272,11 @@ class TFWP_Updater {
 	 */
 	private static function cached() {
 		$stored = get_site_transient( self::CACHE_KEY );
-		return ( is_array( $stored ) && isset( $stored['version'], $stored['zip'] ) ) ? $stored : null;
+		if ( ! is_array( $stored ) || ! isset( $stored['version'], $stored['zip'] ) ) {
+			return null;
+		}
+		$channel = isset( $stored['channel'] ) ? (string) $stored['channel'] : 'full';
+		return ( self::channel() === $channel ) ? $stored : null;
 	}
 
 	/**
@@ -354,6 +420,10 @@ class TFWP_Updater {
 
 		$plugin  = plugin_basename( TFWP_FILE );
 		$release = self::latest( $network );
+
+		if ( self::offer_is_other_channel( $transient, $plugin ) ) {
+			unset( $transient->response[ $plugin ], $transient->no_update[ $plugin ] );
+		}
 
 		if ( ! $release ) {
 			// Nothing is known: a cold cache on a page view, or GitHub not
@@ -683,34 +753,94 @@ class TFWP_Updater {
 	}
 
 	/**
-	 * @return array{version:string,zip:string,url:string,body:string,published?:string}|null
+	 * @return array{version:string,zip:string,url:string,body:string,published?:string,channel?:string}|null
 	 */
 	private static function fetch() {
-		$response = wp_safe_remote_get(
-			'https://api.github.com/repos/' . self::REPO . '/releases/latest',
-			array(
-				'timeout'    => self::API_TIMEOUT,
-				'user-agent' => 'threatfeed-wp/' . TFWP_VERSION,
-				'headers'    => array(
-					'Accept' => 'application/vnd.github+json',
-				),
-			)
+		if ( 'prerelease' === self::channel() ) {
+			return self::fetch_prerelease();
+		}
+
+		$body = self::github_json( 'https://api.github.com/repos/' . self::REPO . '/releases/latest' );
+		if ( null === $body ) {
+			return null;
+		}
+
+		$release = self::release_from_body( $body );
+		if ( null === $release ) {
+			self::remember_error( 'GitHub latest release had no tag or ' . self::ZIP_NAME . ' asset.' );
+			return null;
+		}
+
+		$release['channel'] = 'full';
+		return $release;
+	}
+
+	/**
+	 * Newest release this pre-release site may install, including GitHub
+	 * prereleases. Drafts are ignored. A full release newer than the latest
+	 * prerelease is preferred, so a site is not left on an old candidate after
+	 * the matching full release is published.
+	 *
+	 * @return array{version:string,zip:string,url:string,body:string,published?:string,channel?:string}|null
+	 */
+	private static function fetch_prerelease() {
+		$body = self::github_json(
+			'https://api.github.com/repos/' . self::REPO . '/releases?per_page=30',
+			self::LIST_LIMIT
 		);
-
-		if ( is_wp_error( $response ) ) {
-			self::remember_error( $response->get_error_message() );
+		if ( null === $body ) {
+			return null;
+		}
+		if ( ! isset( $body[0] ) || ! is_array( $body[0] ) ) {
+			self::remember_error( 'GitHub releases list was empty or not a list.' );
 			return null;
 		}
 
-		$code = (int) wp_remote_retrieve_response_code( $response );
-		if ( 200 !== $code ) {
-			self::remember_error( sprintf( 'GitHub releases API returned HTTP %d.', $code ) );
+		$release = self::pick_release( $body, 'prerelease' );
+		if ( null === $release ) {
+			self::remember_error( 'No GitHub release with a ' . self::ZIP_NAME . ' asset was found.' );
 			return null;
 		}
 
-		$body = json_decode( wp_remote_retrieve_body( $response ), true );
-		if ( ! is_array( $body ) || empty( $body['tag_name'] ) || empty( $body['assets'] ) || ! is_array( $body['assets'] ) ) {
-			self::remember_error( 'GitHub latest release had no tag or assets.' );
+		$release['channel'] = 'prerelease';
+		return $release;
+	}
+
+	/**
+	 * Choose a release from a GitHub /releases list.
+	 *
+	 * @param array  $releases Decoded GitHub release objects.
+	 * @param string $channel  full or prerelease.
+	 * @return array{version:string,zip:string,url:string,body:string,published?:string}|null
+	 */
+	public static function pick_release( array $releases, $channel ) {
+		$best = null;
+		foreach ( $releases as $body ) {
+			if ( ! is_array( $body ) || ! empty( $body['draft'] ) ) {
+				continue;
+			}
+			if ( 'prerelease' !== $channel && ! empty( $body['prerelease'] ) ) {
+				continue;
+			}
+			$parsed = self::release_from_body( $body );
+			if ( null === $parsed ) {
+				continue;
+			}
+			if ( null === $best || version_compare( $parsed['version'], $best['version'], '>' ) ) {
+				$best = $parsed;
+			}
+		}
+		return $best;
+	}
+
+	/**
+	 * One GitHub release object reduced to the fields the updater uses.
+	 *
+	 * @param array $body
+	 * @return array{version:string,zip:string,url:string,body:string,published?:string}|null
+	 */
+	public static function release_from_body( array $body ) {
+		if ( empty( $body['tag_name'] ) || empty( $body['assets'] ) || ! is_array( $body['assets'] ) ) {
 			return null;
 		}
 
@@ -725,7 +855,6 @@ class TFWP_Updater {
 			}
 		}
 		if ( '' === $zip ) {
-			self::remember_error( 'Latest GitHub release has no ' . self::ZIP_NAME . ' asset.' );
 			return null;
 		}
 
@@ -736,6 +865,53 @@ class TFWP_Updater {
 			'body'      => isset( $body['body'] ) ? (string) $body['body'] : '',
 			'published' => isset( $body['published_at'] ) ? (string) $body['published_at'] : '',
 		);
+	}
+
+	/**
+	 * GET a GitHub JSON document, or null after recording why.
+	 *
+	 * @param string $url
+	 * @param int    $limit Maximum response bytes, or 0 for the HTTP API default.
+	 * @return array|null
+	 */
+	private static function github_json( $url, $limit = 0 ) {
+		$args = array(
+			'timeout'    => self::API_TIMEOUT,
+			'user-agent' => 'threatfeed-wp/' . TFWP_VERSION,
+			'headers'    => array(
+				'Accept' => 'application/vnd.github+json',
+			),
+		);
+		if ( $limit > 0 ) {
+			$args['limit_response_size'] = (int) $limit;
+		}
+
+		$response = wp_safe_remote_get( $url, $args );
+
+		if ( is_wp_error( $response ) ) {
+			self::remember_error( $response->get_error_message() );
+			return null;
+		}
+
+		$code = (int) wp_remote_retrieve_response_code( $response );
+		if ( 200 !== $code ) {
+			self::remember_error( sprintf( 'GitHub releases API returned HTTP %d.', $code ) );
+			return null;
+		}
+
+		$raw = (string) wp_remote_retrieve_body( $response );
+		if ( $limit > 0 && strlen( $raw ) > $limit ) {
+			self::remember_error( 'GitHub releases list was larger than the plugin will read.' );
+			return null;
+		}
+
+		$body = json_decode( $raw, true );
+		if ( ! is_array( $body ) ) {
+			self::remember_error( 'GitHub releases API returned a response that was not JSON.' );
+			return null;
+		}
+
+		return $body;
 	}
 
 	private static function remember_error( $message ) {
@@ -760,7 +936,44 @@ class TFWP_Updater {
 			'requires_php' => '7.4',
 			'icons'        => self::icons(),
 			'banners'      => self::banners(),
+			'tfwp_channel' => self::channel(),
 		);
+	}
+
+	/**
+	 * True when a stored offer belongs to a different release channel.
+	 *
+	 * A wp-config.php change can switch the channel without a settings save.
+	 * The full channel must not keep offering a prerelease from the old channel.
+	 *
+	 * @param object $transient
+	 * @param string $plugin
+	 * @return bool
+	 */
+	private static function offer_is_other_channel( $transient, $plugin ) {
+		foreach ( array( 'response', 'no_update' ) as $group ) {
+			if ( empty( $transient->{$group}[ $plugin ] ) ) {
+				continue;
+			}
+			$item = (object) $transient->{$group}[ $plugin ];
+			if ( ! empty( $item->tfwp_channel ) && self::channel() !== (string) $item->tfwp_channel ) {
+				return true;
+			}
+			$version = '';
+			if ( ! empty( $item->new_version ) ) {
+				$version = (string) $item->new_version;
+			} elseif ( ! empty( $item->version ) ) {
+				$version = (string) $item->version;
+			}
+			if ( 'full' === self::channel() && '' !== $version && preg_match( '/-/', $version ) ) {
+				return true;
+			}
+		}
+		$cached = get_site_transient( self::CACHE_KEY );
+		if ( is_array( $cached ) && isset( $cached['channel'] ) && self::channel() !== (string) $cached['channel'] ) {
+			return true;
+		}
+		return false;
 	}
 
 	/**

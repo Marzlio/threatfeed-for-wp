@@ -94,6 +94,80 @@ class TFWP_Login {
 		add_action( 'lostpassword_post', array( __CLASS__, 'check_lostpassword' ) );
 		add_filter( 'registration_errors', array( __CLASS__, 'check_registration' ) );
 		add_filter( 'login_errors', array( __CLASS__, 'attempts_left' ) );
+
+		if ( TFWP_Settings::get( 'xmlrpc_off', 0 ) ) {
+			add_filter( 'xmlrpc_enabled', '__return_false', 100 );
+		}
+
+		// After the user_enum jail on both hooks, so it still counts the attempt,
+		// and before redirect_canonical, which puts the login name in a URL.
+		if ( TFWP_Settings::get( 'close_user_enum', 0 ) ) {
+			add_action( 'template_redirect', array( __CLASS__, 'close_author_probe' ), 2 );
+			add_filter( 'rest_pre_dispatch', array( __CLASS__, 'close_user_list' ), 11, 3 );
+		}
+	}
+
+	/* ================================================ username listings */
+
+	/**
+	 * Answer "not found" to a signed-out request for an author by number.
+	 *
+	 * Any value with a digit in it, because WordPress strips the other
+	 * characters and reads what is left; and POST as well as GET, which it also
+	 * reads. No theme template runs, so nothing about the author is printed.
+	 */
+	public static function close_author_probe() {
+		// phpcs:ignore WordPress.Security.NonceVerification, WordPress.Security.ValidatedSanitizedInput -- only tested for a digit.
+		$author = isset( $_GET['author'] ) ? $_GET['author'] : ( isset( $_POST['author'] ) ? $_POST['author'] : null );
+
+		if ( null === $author || is_user_logged_in() ) {
+			return;
+		}
+		if ( ! is_array( $author ) && ! preg_match( '/\d/', (string) $author ) ) {
+			return;
+		}
+
+		nocache_headers();
+		wp_die( 'Page not found.', 'Page not found', array( 'response' => 404 ) );
+	}
+
+	/**
+	 * Refuse the REST users listing, and single users, to signed-out visitors.
+	 *
+	 * The error code is the plugin's own so that the REST API abuse jail does
+	 * not count these as well.
+	 *
+	 * @param mixed           $result
+	 * @param WP_REST_Server  $server
+	 * @param WP_REST_Request $request
+	 * @return mixed
+	 */
+	public static function close_user_list( $result, $server = null, $request = null ) {
+		unset( $server );
+
+		// Real HTTP requests only: WordPress and plugins read users internally.
+		if ( ! defined( 'REST_REQUEST' ) || ! REST_REQUEST || ! $request instanceof WP_REST_Request ) {
+			return $result;
+		}
+		if ( is_user_logged_in() || ! in_array( $request->get_method(), array( 'GET', 'HEAD' ), true ) ) {
+			return $result;
+		}
+		// Case-insensitive, as WordPress matches its routes.
+		if ( ! preg_match( '#^/wp/v2/users(/\d+)?/?$#i', (string) $request->get_route() ) ) {
+			return $result;
+		}
+
+		return new WP_Error( 'tfwp_user_list_closed', 'Signed-out visitors cannot list users on this site.', array( 'status' => 401 ) );
+	}
+
+	/**
+	 * Is there an XML-RPC endpoint on this site that still accepts logins?
+	 *
+	 * @return bool
+	 */
+	public static function xmlrpc_open() {
+		return ( ! TFWP_Settings::get( 'xmlrpc_off', 0 ) || TFWP_Failsafe::is_disabled() )
+			&& (bool) apply_filters( 'xmlrpc_enabled', true ); // phpcs:ignore WordPress.NamingConventions.PrefixAllGlobals.NonPrefixedHooknameFound -- core's filter, read the way core does.
 	}
 
 	public static function note_app_password() {
@@ -319,6 +393,41 @@ class TFWP_Login {
 			)
 		);
 		return (int) $query->get_total();
+	}
+
+	/**
+	 * How many of the accounts that can manage this site have two-factor on:
+	 * roles with manage_options, and super admins on a network.
+	 *
+	 * @return array{total:int,enrolled:int}
+	 */
+	public static function admin_coverage() {
+		$roles = array( 'administrator' );
+		foreach ( wp_roles()->roles as $name => $role ) {
+			if ( ! empty( $role['capabilities']['manage_options'] ) ) {
+				$roles[] = (string) $name;
+			}
+		}
+		$ids = (array) get_users(
+			array(
+				'role__in' => array_values( array_unique( $roles ) ),
+				'fields'   => 'ID',
+			)
+		);
+		if ( function_exists( 'is_multisite' ) && is_multisite() ) {
+			foreach ( (array) get_super_admins() as $login ) {
+				$user = get_user_by( 'login', $login );
+				if ( $user ) {
+					$ids[] = $user->ID;
+				}
+			}
+		}
+		$ids = array_unique( array_map( 'intval', $ids ) );
+
+		return array(
+			'total'    => count( $ids ),
+			'enrolled' => count( array_filter( $ids, array( __CLASS__, 'is_enrolled' ) ) ),
+		);
 	}
 
 	private static function refresh_in_use() {
@@ -843,6 +952,7 @@ class TFWP_Login {
 
 		if ( $replace ) {
 			set_transient( 'tfwp_2fa_codes_' . $user_id, self::new_backup_codes( $user_id ), 120 );
+			TFWP_Failsafe::log( '2fa_backup_codes_regenerated', array( 'reason' => sprintf( 'New backup codes made for user %d by user %d', $user_id, get_current_user_id() ) ) );
 			return;
 		}
 
@@ -866,7 +976,7 @@ class TFWP_Login {
 
 		set_transient( 'tfwp_2fa_codes_' . $user_id, self::new_backup_codes( $user_id ), 120 );
 
-		TFWP_Failsafe::log( '2fa_enabled', array( 'reason' => sprintf( 'Two-factor switched on for user %d', $user_id ) ) );
+		TFWP_Failsafe::log( '2fa_enabled', array( 'reason' => sprintf( 'Two-factor switched on for user %d by user %d', $user_id, get_current_user_id() ) ) );
 	}
 
 	/**

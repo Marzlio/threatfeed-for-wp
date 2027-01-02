@@ -34,6 +34,8 @@ class TFWP_Settings {
 		'lookup_ttl_clean'      => 7200,  // 2 hours
 		'report_enabled'        => 1,
 		'report_blocks'         => 1,
+		// Count listed visitors from excluded countries, without blocking them.
+		'watch_enabled'         => 1,
 		'summary_email'         => 0,
 		'summary_recipients'    => '',
 		'log_max_rows'          => 5000,
@@ -52,6 +54,8 @@ class TFWP_Settings {
 		'vuln_check'            => 1,
 		'vuln_email'            => 0,
 		'vuln_exclude'          => array(),
+		'vuln_approval'         => 0, // 1: only wordpress.org and approved software is sent.
+		'vuln_approved'         => array(),
 		'allowlist'             => array(),
 		'block_message'         => 'Access denied.',
 		'jails'                 => array(),

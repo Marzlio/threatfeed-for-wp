@@ -15,6 +15,12 @@
  * The repo is public, so no token is required. Define TFWP_DISABLE_UPDATES to
  * turn this off.
  *
+ * WordPress never installs an update of this plugin that has not been checked
+ * here: the package has to be a release asset of REPO on github.com, each
+ * redirect has to stay on GitHub's asset hosts, and the bytes have to match the
+ * published checksum. Anything else is refused. These guards stay on when
+ * updates are disabled, because WordPress may still hold an earlier offer.
+ *
  * GitHub's /releases/latest endpoint hides prereleases. A site on the default
  * full channel still uses that endpoint. A site on the pre-release channel
  * lists recent releases and is offered the newest one that carries the zip,
@@ -37,6 +43,12 @@ class TFWP_Updater {
 	const API_TIMEOUT = 15;
 	const LIST_LIMIT  = 1048576;
 
+	/** Redirects followed for one download, each one checked. */
+	const MAX_REDIRECTS = 3;
+
+	/** True once a download of this plugin passed, until it is installed. */
+	private static $verified = false;
+
 	/**
 	 * Base64 Ed25519 public key releases are signed with. Empty until the owner
 	 * makes a key pair offline; the checksum is checked either way.
@@ -55,6 +67,13 @@ class TFWP_Updater {
 	private static $memo_set = false;
 
 	public static function boot() {
+		// Last for the download, so no other filter's file replaces the checked
+		// one. First before installing, so a refusal comes before WordPress
+		// deactivates the plugin to update it.
+		add_filter( 'upgrader_pre_download', array( __CLASS__, 'verified_download' ), PHP_INT_MAX, 4 );
+		add_filter( 'upgrader_pre_install', array( __CLASS__, 'guard_install' ), 1, 2 );
+		add_filter( 'upgrader_source_selection', array( __CLASS__, 'guard_source' ), PHP_INT_MAX, 4 );
+
 		if ( defined( 'TFWP_DISABLE_UPDATES' ) && TFWP_DISABLE_UPDATES ) {
 			return;
 		}
@@ -72,11 +91,37 @@ class TFWP_Updater {
 		add_filter( 'site_transient_update_plugins', array( __CLASS__, 'inject_on_read' ) );
 		add_filter( 'plugins_api', array( __CLASS__, 'information' ), 10, 3 );
 		add_filter( 'upgrader_source_selection', array( __CLASS__, 'fix_source_dir' ), 10, 4 );
-		add_filter( 'upgrader_pre_download', array( __CLASS__, 'verified_download' ), 10, 4 );
 	}
 
 	/**
-	 * Download this plugin's own update and check it before WordPress unpacks
+	 * Is this exactly the zip of a release of REPO? The whole address is
+	 * matched as text, so another host, path, scheme, port, credentials, query
+	 * or any encoding fails.
+	 *
+	 * @param mixed       $url
+	 * @param string|null $tag Require this release tag.
+	 * @return bool
+	 */
+	public static function is_release_url( $url, $tag = null ) {
+		$pattern = '#\Ahttps://github\.com/' . preg_quote( self::REPO, '#' ) . '/releases/download/(v?[0-9][0-9A-Za-z._+-]{0,63})/' . preg_quote( self::ZIP_NAME, '#' ) . '\z#';
+		return is_string( $url ) && 1 === preg_match( $pattern, $url, $m ) && ( null === $tag || $m[1] === $tag );
+	}
+
+	/**
+	 * Is this where GitHub sends a release asset download?
+	 *
+	 * @param mixed $url The Location header of a redirect.
+	 * @return bool
+	 */
+	public static function is_asset_url( $url ) {
+		// No "%" in the path, so a dot segment cannot be hidden by encoding.
+		return is_string( $url )
+			&& 1 === preg_match( '#\Ahttps://(?:release-assets|objects)\.githubusercontent\.com(/github-production-release-asset[A-Za-z0-9._/-]*)(?:\?[^\s\#\\\\]*)?\z#', $url, $m )
+			&& 0 === preg_match( '#/\.{1,2}(?:/|\z)#', $m[1] );
+	}
+
+	/**
+	 * Download this plugin's own package and check it before WordPress unpacks
 	 * it.
 	 *
 	 * Every release carries threatfeed-wp.zip.sha256. A download that does not
@@ -85,7 +130,12 @@ class TFWP_Updater {
 	 * must also carry threatfeed-wp.zip.sig, an Ed25519 signature of the
 	 * checksum file made offline with the matching private key.
 	 *
-	 * @param mixed       $reply      Already handled when not false.
+	 * An update of this plugin is refused unless it comes through here. A new
+	 * install from a release address is checked too. A zip an administrator
+	 * uploads, or another address they install from, is their own choice and
+	 * has no published checksum to compare with.
+	 *
+	 * @param mixed       $reply      What an earlier filter answered, or false.
 	 * @param string      $package    Where the update is to be fetched from.
 	 * @param WP_Upgrader $upgrader
 	 * @param array       $hook_extra
@@ -93,27 +143,42 @@ class TFWP_Updater {
 	 */
 	public static function verified_download( $reply, $package, $upgrader = null, $hook_extra = array() ) {
 		unset( $upgrader );
-		$ours = 'https://github.com/' . self::REPO . '/releases/download/';
-		if ( false !== $reply || ! is_string( $package ) || 0 !== strpos( $package, $ours )
-			|| ! isset( $hook_extra['plugin'] ) || plugin_basename( TFWP_FILE ) !== $hook_extra['plugin'] ) {
+		if ( isset( $hook_extra['plugin'] ) ) {
+			if ( ! self::is_this_plugin( $hook_extra ) ) {
+				return $reply;
+			}
+			self::$verified = false;
+		} elseif ( ! self::is_release_url( $package ) ) {
 			return $reply;
+		}
+		if ( is_wp_error( $reply ) ) {
+			return $reply;
+		}
+		if ( ! self::is_release_url( $package ) ) {
+			return self::refuse( 'tfwp_update_source', 'The update address is not a release of ' . self::REPO . ' on github.com, so it was not installed.', $package );
 		}
 
 		$checksum = self::release_file( $package . '.sha256' );
+		if ( is_wp_error( $checksum ) ) {
+			return $checksum;
+		}
 		if ( null === $checksum ) {
-			return new WP_Error( 'tfwp_update_checksum', 'The checksum file for this Threatfeed WP release could not be downloaded, so the update was not installed.' );
+			return self::refuse( 'tfwp_update_checksum', 'The checksum file for this Threatfeed WP release could not be downloaded, so the update was not installed.', $package );
 		}
 
 		$key       = self::signing_key();
 		$signature = '';
 		if ( '' !== $key ) {
 			$signature = self::release_file( $package . '.sig' );
+			if ( is_wp_error( $signature ) ) {
+				return $signature;
+			}
 			if ( null === $signature ) {
-				return new WP_Error( 'tfwp_update_signature', 'The signature of this Threatfeed WP release could not be downloaded, so the update was not installed.' );
+				return self::refuse( 'tfwp_update_signature', 'The signature of this Threatfeed WP release could not be downloaded, so the update was not installed.', $package );
 			}
 		}
 
-		$file = download_url( $package, 300 );
+		$file = self::download_release( $package );
 		if ( is_wp_error( $file ) ) {
 			return $file;
 		}
@@ -121,9 +186,122 @@ class TFWP_Updater {
 		$problem = self::verify_file( $file, $checksum, $signature, $key );
 		if ( '' !== $problem ) {
 			wp_delete_file( $file );
-			return new WP_Error( 'tfwp_update_verify', $problem );
+			return self::refuse( 'tfwp_update_verify', $problem, $package );
 		}
 
+		self::$verified = true;
+		return $file;
+	}
+
+	/**
+	 * Refuse to install over this plugin unless its download was checked.
+	 *
+	 * @param mixed $response
+	 * @param array $hook_extra
+	 * @return mixed
+	 */
+	public static function guard_install( $response, $hook_extra = array() ) {
+		if ( is_wp_error( $response ) || self::$verified || ! self::is_this_plugin( $hook_extra ) ) {
+			return $response;
+		}
+		return self::refuse( 'tfwp_update_unverified', 'This Threatfeed WP update was not checked against its release checksum, so it was not installed.' );
+	}
+
+	/**
+	 * The same guard once the package is unpacked, after every other filter.
+	 * One checked download allows one install.
+	 *
+	 * @param mixed       $source
+	 * @param string      $remote_source
+	 * @param WP_Upgrader $upgrader
+	 * @param array       $hook_extra
+	 * @return mixed
+	 */
+	public static function guard_source( $source, $remote_source = '', $upgrader = null, $hook_extra = array() ) {
+		unset( $remote_source, $upgrader );
+		$source         = self::guard_install( $source, $hook_extra );
+		self::$verified = self::$verified && ! self::is_this_plugin( $hook_extra );
+		return $source;
+	}
+
+	private static function is_this_plugin( $hook_extra ) {
+		return isset( $hook_extra['plugin'] ) && plugin_basename( TFWP_FILE ) === $hook_extra['plugin'];
+	}
+
+	/**
+	 * @return WP_Error
+	 */
+	private static function refuse( $code, $message, $url = '' ) {
+		self::log_refusal( $message, $url );
+		return new WP_Error( $code, $message );
+	}
+
+	/**
+	 * One line in the activity log. Only the host of the address is kept: the
+	 * rest could carry a token.
+	 */
+	private static function log_refusal( $message, $url = '' ) {
+		if ( ! class_exists( 'TFWP_Failsafe' ) ) {
+			return;
+		}
+		$host = is_string( $url ) ? preg_replace( '/[^a-z0-9.-]/', '', strtolower( (string) wp_parse_url( $url, PHP_URL_HOST ) ) ) : '';
+		TFWP_Failsafe::audit( 'update_refused', ( '' === $host ? '' : 'From ' . substr( $host, 0, 80 ) . ': ' ) . $message );
+	}
+
+	/**
+	 * GET a release address, following only redirects to GitHub's asset hosts.
+	 *
+	 * @param string $url  An address already known to be a release asset.
+	 * @param array  $args Request arguments.
+	 * @return array|WP_Error The 200 response.
+	 */
+	private static function release_get( $url, array $args ) {
+		$args['redirection'] = 0;
+		$args['user-agent']  = 'threatfeed-wp/' . TFWP_VERSION;
+
+		for ( $hop = 0; $hop <= self::MAX_REDIRECTS; $hop++ ) {
+			$response = wp_safe_remote_get( $url, $args );
+			if ( is_wp_error( $response ) ) {
+				return $response;
+			}
+			$code = (int) wp_remote_retrieve_response_code( $response );
+			if ( 200 === $code ) {
+				return $response;
+			}
+			if ( ! in_array( $code, array( 301, 302, 303, 307, 308 ), true ) ) {
+				return new WP_Error( 'tfwp_update_http', sprintf( 'The release download was answered with HTTP %d, so the update was not installed.', $code ) );
+			}
+			$url = wp_remote_retrieve_header( $response, 'location' );
+			if ( ! self::is_asset_url( $url ) ) {
+				return self::refuse( 'tfwp_update_redirect', 'The release download was redirected away from GitHub, so the update was not installed.', $url );
+			}
+		}
+
+		return self::refuse( 'tfwp_update_redirect', 'The release download was redirected too many times, so the update was not installed.', $url );
+	}
+
+	/**
+	 * The release zip in a temporary file.
+	 *
+	 * @return string|WP_Error
+	 */
+	private static function download_release( $url ) {
+		$file = wp_tempnam( self::ZIP_NAME );
+		if ( ! $file ) {
+			return new WP_Error( 'tfwp_update_temp', 'A temporary file for the update could not be created.' );
+		}
+		$response = self::release_get(
+			$url,
+			array(
+				'timeout'  => 300,
+				'stream'   => true,
+				'filename' => $file,
+			)
+		);
+		if ( is_wp_error( $response ) ) {
+			wp_delete_file( $file );
+			return $response;
+		}
 		return $file;
 	}
 
@@ -166,19 +344,21 @@ class TFWP_Updater {
 	}
 
 	/**
-	 * A small text file published beside the zip, or null.
+	 * A small text file published beside the zip.
+	 *
+	 * @return string|WP_Error|null Null when it could not be downloaded, an error
+	 *                              when a redirect was refused.
 	 */
 	private static function release_file( $url ) {
-		$response = wp_safe_remote_get(
+		$response = self::release_get(
 			$url,
 			array(
 				'timeout'             => self::API_TIMEOUT,
-				'user-agent'          => 'threatfeed-wp/' . TFWP_VERSION,
 				'limit_response_size' => 1024,
 			)
 		);
-		if ( is_wp_error( $response ) || 200 !== (int) wp_remote_retrieve_response_code( $response ) ) {
-			return null;
+		if ( is_wp_error( $response ) ) {
+			return 'tfwp_update_redirect' === $response->get_error_code() ? $response : null;
 		}
 		return (string) wp_remote_retrieve_body( $response );
 	}
@@ -462,8 +642,9 @@ class TFWP_Updater {
 
 		$release = self::latest( true );
 		$version = $release ? $release['version'] : TFWP_VERSION;
-		$zip     = $release ? $release['zip'] : '';
-		$notes   = ( $release && '' !== trim( $release['body'] ) ) ? $release['body'] : self::bundled_notes();
+		// This is what a new install by name downloads, so only a release address.
+		$zip   = ( $release && self::is_release_url( $release['zip'] ) ) ? $release['zip'] : '';
+		$notes = ( $release && '' !== trim( $release['body'] ) ) ? $release['body'] : self::bundled_notes();
 
 		$info = array(
 			'name'          => 'Threatfeed WP',
@@ -857,9 +1038,14 @@ class TFWP_Updater {
 		if ( '' === $zip ) {
 			return null;
 		}
+		$tag = (string) $body['tag_name'];
+		if ( ! self::is_release_url( $zip, $tag ) ) {
+			self::log_refusal( 'Release ' . substr( $tag, 0, 40 ) . ' lists a zip that is not its own asset on github.com, so it is not offered.', $zip );
+			return null;
+		}
 
 		return array(
-			'version'   => ltrim( (string) $body['tag_name'], 'v' ),
+			'version'   => ltrim( $tag, 'v' ),
 			'zip'       => $zip,
 			'url'       => isset( $body['html_url'] ) ? (string) $body['html_url'] : 'https://github.com/' . self::REPO . '/releases',
 			'body'      => isset( $body['body'] ) ? (string) $body['body'] : '',

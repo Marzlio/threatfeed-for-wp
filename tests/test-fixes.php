@@ -128,7 +128,7 @@ $rejected = TFWP_Reporter::compose_flush_alert(
 	)
 );
 check( 'all-rejected flush is labelled rejected', is_array( $rejected ) && false !== strpos( $rejected['subject'], 'flush rejected' ) );
-check( 'rejected body includes the API reason', is_array( $rejected ) && false !== strpos( $rejected['body'], 'private address' ) );
+check( 'rejected body points to the log, without quoting the reply', is_array( $rejected ) && false === strpos( $rejected['body'], 'private address' ) && false !== strpos( $rejected['body'], 'activity log' ) );
 
 $failed = TFWP_Reporter::compose_flush_alert(
 	'example.com',

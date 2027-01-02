@@ -14,7 +14,16 @@ site that has quietly stopped working looks like a site having a quiet day.
 What is sent is a small set of numbers and flags, plus what identifies the site
 so the server can tell it apart and not block it: the hostname, the server's own
 address, whether trusted proxies are declared, their ranges and the forwarded
-header. Nothing about visitors, users or content. On Linux, when host uptime can
+header. It also carries the protection settings in force: the country rule (off,
+block or allow), where it applies and its country codes, the crawler groups
+turned away, the request-rate limit, whether the login challenge is on, the
+release channel and whether this plugin auto-updates. Setting values only.
+The last sync
+and report errors are sent as a fixed code (`auth`, `rate_limited`,
+`server_error`, `http_error`, `dns`, `connect`, `timeout`, `tls`, `network`,
+`paused`, `feed_invalid`, `storage`, `bad_response`, `config`, `local`, `held`
+or `other`); the full message stays in this site's diagnostics file and screens.
+Nothing about visitors, users or content. On Linux, when host uptime can
 be read, two more fields are included: `uptime_seconds`, the whole seconds the
 host has been up (0 to 2147483647), and `uptime_scope` set to `host`. That is
 the machine's uptime, not how long the PHP request has been running. The first
@@ -24,13 +33,30 @@ works, the value is unusable, or the two fields would make the status larger
 than the server keeps, both are left out and the rest of the check-in is
 unchanged. There is no separate setting for them.
 
-The plugin targets 40 fields and 4096 bytes for older receivers. Updated
-central servers reserve two additional slots for uptime but keep the same byte
-limit. Inspect the payload locally before sending it.
+The plugin sends at most 42 fields and 4096 bytes. The server keeps 48 fields
+and the same number of bytes; update the server before the plugin, because an
+older one drops what is over its limit. Inspect the payload locally before
+sending it.
 
 ```sh
 wp tfwp heartbeat --show
 ```
+
+Each attempt is allowed 10 seconds, of which connecting (DNS, TCP and TLS) may
+take 8. When WordPress uses cURL, the first attempt is sent over IPv4. If it
+cannot resolve or connect, the retry lets cURL choose the address, so an
+IPv6-only route still works. To skip the IPv4 attempt altogether:
+
+```php
+add_filter( 'tfwp_heartbeat_ipv4', '__return_false' );
+```
+
+The `tfwp_heartbeat_timeout` and `tfwp_heartbeat_connect_timeout` filters change
+the two limits. The diagnostics file lists the last 32 attempts, each with its
+outcome, whether it was the retry, the cURL error number, milliseconds taken,
+both limits, the address family and the size of what was sent. A failure is
+described by its HTTP status or cURL error number; the transport's own text is
+not kept.
 
 `wp tfwp heartbeat` sends one now. A failed attempt is retried once, still off
 the request path. The kill switch stops it along with everything else. A
@@ -40,6 +66,15 @@ a day; that answer is not retried. To switch it off:
 ```php
 add_filter( 'tfwp_heartbeat_enabled', '__return_false' );
 ```
+
+The watch list is fetched by the same sync as the blocklist, after it, with its
+own failure back-off. *Threatfeed → Sync and reporting* shows its size, when it
+was last confirmed and any error. Requests from it travel with the sightings
+below, in batches of their own.
+
+Sightings of blocked requests have their own fifteen-minute event,
+`tfwp_blocks_flush`, so switching the heartbeat off does not stop them. Their own
+switch is Settings → Report blocked requests, and the kill switch stops both.
 
 ## Diagnostics file
 
@@ -95,6 +130,9 @@ answers without running PHP hides visits from it, so it is a safety net and not
 a replacement. `add_filter( 'tfwp_cron_rescue', '__return_false' );` turns it
 off.
 
+The Overview lists each of the plugin's tasks that is more than twenty minutes
+overdue, so late work shows without opening the diagnostics file.
+
 Replace WP-Cron with a real cron entry. Disable it in `wp-config.php`:
 
 ```php
@@ -114,6 +152,7 @@ lets you put the sync at a quiet time:
 17 4 * * *    cd /var/www/example.com && /usr/local/bin/wp tfwp sync --quiet
 */5 * * * *   cd /var/www/example.com && /usr/local/bin/wp tfwp report-flush --quiet
 */15 * * * *  cd /var/www/example.com && /usr/local/bin/wp tfwp heartbeat --quiet
+*/15 * * * *  cd /var/www/example.com && /usr/local/bin/wp tfwp blocks --flush --quiet
 30 4 * * *    cd /var/www/example.com && /usr/local/bin/wp tfwp export --quiet
 ```
 
@@ -134,6 +173,15 @@ Notes that matter:
 - If you drive the event queue with `wp cron event run`, the sync interval comes
   from the settings screen. If you schedule `wp tfwp sync` directly, the crontab
   is the schedule and the setting only affects the WP-Cron fallback.
+
+### The daily clean-up
+
+Old hits, lapsed bans, reports and blocked-address counts are removed once a
+day, in batches. Before it starts, the clean-up books itself again 15 minutes
+later, and cancels that only when every part has finished. A run that is cut
+short, or has more rows than one run takes, is therefore resumed rather than
+left for a day. *Last cleanup* in the diagnostics file is the last run that
+finished.
 
 ## Multisite
 
@@ -189,6 +237,11 @@ A batch of reports is held when sending it again could count it twice, for
 example after 48 hours without a receipt. Newer reports carry on. Look at the
 reason, then send the held reports as new or discard them.
 
+Reports still queued when the server address or API key changes are listed as
+held too. They were collected for the other connection and are never sent to the
+new one: discard them, or restore the old connection to send them. Like any
+queued report they are dropped after 7 days.
+
 ## Optional health report
 
 Threatfeed → Diagnostics → *Share a health report* can send one small
@@ -232,6 +285,23 @@ the public repository is a separate step that is not part of an ordinary update.
   GitHub's automatic source archive. It is compared with the
   `threatfeed-wp.zip.sha256` published beside it, and a download that does not
   match, or a release without that file, is not installed.
+- **Where it may come from.** Only
+  `https://github.com/Marzlio/threatfeed-for-wp/releases/download/<tag>/threatfeed-wp.zip`,
+  with no other host, path, query or credentials. GitHub answers with a
+  redirect; each one is followed only to
+  `release-assets.githubusercontent.com` or `objects.githubusercontent.com`,
+  under `/github-production-release-asset`. If GitHub moves its downloads, or
+  the repository is renamed, updates are refused until a newer copy of the
+  plugin is uploaded by hand.
+- **No unchecked updates.** *Update now*, bulk updates, auto-updates and
+  `wp plugin update` all go through the same check, and an update that has not
+  passed it is refused. The update screen says why, and Threatfeed → Activity
+  records it as `update_refused`. The installed copy stays as it was.
+- **What is not checked.** A zip you upload under Plugins → Add New, or an
+  address you give `wp plugin install` yourself, is your own choice and is
+  installed without a checksum: there is none to compare an uploaded file with.
+  The check is part of this plugin, so it does not run while the plugin is
+  deactivated or skipped with `wp --skip-plugins`.
 - **Signing.** A checksum catches a damaged or swapped download, not someone who
   can publish releases. For that, make an Ed25519 key offline
   (`openssl genpkey -algorithm ed25519 -out release.pem`), put the public key
@@ -248,14 +318,12 @@ the public repository is a separate step that is not part of an ordinary update.
   cannot be reached, the panel says so and keeps showing the last release it
   knew about.
 - **Opting out.** `define( 'TFWP_DISABLE_UPDATES', true );` in `wp-config.php`
-  stops the plugin contacting GitHub at all.
+  stops the plugin looking for updates. If WordPress still holds an earlier
+  offer and someone installs it, it is checked all the same.
 
 On a site where WP-Cron is not running, WordPress's own automatic update run
 does not fire either. The plugin's cron fallback covers its own tasks, not
 WordPress's, so such a site updates only when an administrator clicks.
-
-The download is trusted because it comes from the release over HTTPS. The
-plugin does not verify a signature or checksum on the zip.
 
 ## Blocklist delta
 
@@ -311,8 +379,12 @@ keeps the current list and cursor. A recovery full download omits
 `If-None-Match` so a 304 cannot leave the site on a stale list. `mode=full`
 does not store the returned ETag as a validator.
 
+A list already in place is changed only where the new one differs, in one
+transaction. A first import, a change to more than half the list or 50,000
+ranges, or a table that is not InnoDB, builds a new table and swaps it in.
+
 The membership hash of a full download is checked before the live table is
-swapped. A mismatch keeps the previous table, ETag, cursor and cache. A 0.3.1
+changed. A mismatch keeps the previous table, ETag, cursor and cache. A 0.3.1
 server that sends no membership hash is imported without building that hash.
 
 A 304 with no usable private cache is not treated as a hash mismatch. When no

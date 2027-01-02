@@ -157,7 +157,8 @@ class TFWP_Failsafe {
 					'mode'   => TFWP_Settings::mode(),
 					'ip'     => '',
 					'reason' => '',
-					'uri'    => self::request_path(),
+					// Never the request path. A caller may say what kind of request it was.
+					'uri'    => '',
 				),
 				$data
 			);
@@ -195,19 +196,39 @@ class TFWP_Failsafe {
 	 */
 	public static function audit( $action, $detail ) {
 		$user = function_exists( 'get_current_user_id' ) ? (int) get_current_user_id() : 0;
-		if ( $user > 0 ) {
-			$who = 'user ' . $user;
-		} else {
-			$who = ( defined( 'WP_CLI' ) && WP_CLI ) ? 'WP-CLI' : 'the plugin';
-		}
 
 		self::log(
 			$action,
 			array(
 				'ip'     => $user > 0 ? TFWP_IP::client_ip() : '',
-				'reason' => substr( $detail . ' (by ' . $who . ')', 0, 255 ),
+				'reason' => self::attributed( $detail, self::actor() ),
 			)
 		);
+	}
+
+	/**
+	 * Who is acting: "user 3", "WP-CLI", or "system" when nobody is.
+	 *
+	 * @return string
+	 */
+	public static function actor() {
+		$user = function_exists( 'get_current_user_id' ) ? (int) get_current_user_id() : 0;
+		if ( $user > 0 ) {
+			return 'user ' . $user;
+		}
+		return ( defined( 'WP_CLI' ) && WP_CLI ) ? 'WP-CLI' : 'system';
+	}
+
+	/**
+	 * A log reason with its actor, shortened so the name is never cut off.
+	 *
+	 * @param string $detail
+	 * @param string $who
+	 * @return string
+	 */
+	public static function attributed( $detail, $who ) {
+		$by = ' (by ' . $who . ')';
+		return ltrim( substr( (string) $detail, 0, 255 - strlen( $by ) ) . $by );
 	}
 
 	/**
@@ -419,22 +440,6 @@ class TFWP_Failsafe {
 		$wpdb->suppress_errors( $suppress );
 
 		return $removed;
-	}
-
-	/**
-	 * Path of the current request, trimmed to something loggable.
-	 *
-	 * The path only. Query strings carry password-reset keys, login nonces,
-	 * preview tokens and whatever else a plugin puts in a link, and this log is
-	 * a plain option any administrator or database backup can read.
-	 */
-	private static function request_path() {
-		if ( empty( $_SERVER['REQUEST_URI'] ) ) {
-			return '';
-		}
-		$uri  = (string) wp_unslash( $_SERVER['REQUEST_URI'] ); // phpcs:ignore WordPress.Security.ValidatedSanitizedInput
-		$path = strtok( $uri, '?#' );
-		return substr( false === $path ? '' : $path, 0, 255 );
 	}
 
 	/**

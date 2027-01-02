@@ -23,6 +23,8 @@ class TFWP_Dashboard {
 	const SUMMARY_SCHEDULE = 'tfwp_weekly';
 	const SUMMARY_STATE    = 'tfwp_summary_state';
 
+	const WATCHED_LABEL = 'Seen from excluded countries (not blocked)';
+
 	const SOURCE_LABELS = array(
 		'blocklist'  => 'On the Threatfeed list',
 		'lookup'     => 'Listed, found by a live lookup',
@@ -64,7 +66,19 @@ class TFWP_Dashboard {
 
 		$bans = class_exists( 'TFWP_Jail_Manager' ) ? TFWP_Jail_Manager::counts() : array();
 
+		// Null until a watch list has been received, so a server without the
+		// feed does not get a row of zeros.
+		$watched = null;
+		if ( class_exists( 'TFWP_Watch' ) && TFWP_Watch::available() ) {
+			$watched = array(
+				'today' => TFWP_Stats::watch_totals( 1 )['hits'],
+				'week'  => TFWP_Stats::watch_totals( 7 )['hits'],
+				'month' => TFWP_Stats::watch_totals( 30 )['hits'],
+			);
+		}
+
 		return array(
+			'watched'        => $watched,
 			'enforcing'      => TFWP_Settings::is_enforcing(),
 			'disabled'       => TFWP_Failsafe::is_disabled(),
 			'today'          => $today['blocked'] + $today['would_block'],
@@ -105,6 +119,13 @@ class TFWP_Dashboard {
 		self::tile( 'Attacking addresses, 7 days', number_format_i18n( $s['addresses_week'] ) );
 		self::tile( 'Bans in force', number_format_i18n( $s['bans_active'] ), number_format_i18n( $s['bans_24h'] ) . ' new in 24 hours' );
 		self::tile( 'On the blocklist', number_format_i18n( $s['list_size'] ) );
+		if ( null !== $s['watched'] ) {
+			self::tile(
+				self::WATCHED_LABEL . ', 7 days',
+				number_format_i18n( $s['watched']['week'] ),
+				sprintf( '%s today, %s in 30 days', number_format_i18n( $s['watched']['today'] ), number_format_i18n( $s['watched']['month'] ) )
+			);
+		}
 		echo '</div>';
 
 		self::chart( $series, $verb );
@@ -294,6 +315,9 @@ class TFWP_Dashboard {
 		printf( '<li>%s in the last 7 days: <strong>%s</strong></li>', esc_html( $verb ), esc_html( number_format_i18n( $s['week'] ) ) );
 		printf( '<li>Attacking addresses in the last 7 days: <strong>%s</strong></li>', esc_html( number_format_i18n( $s['addresses_week'] ) ) );
 		printf( '<li>Bans in force: <strong>%s</strong></li>', esc_html( number_format_i18n( $s['bans_active'] ) ) );
+		if ( null !== $s['watched'] ) {
+			printf( '<li>%s in the last 7 days: <strong>%s</strong></li>', esc_html( self::WATCHED_LABEL ), esc_html( number_format_i18n( $s['watched']['week'] ) ) );
+		}
 		echo '</ul>';
 
 		$findings = class_exists( 'TFWP_Vulnerabilities' ) ? count( TFWP_Vulnerabilities::findings() ) : 0;
@@ -358,6 +382,9 @@ class TFWP_Dashboard {
 		$change  = self::change_note( $s['week'], $s['previous_week'] );
 		$lines[] = sprintf( '%s: %s requests%s', $verb, number_format_i18n( $s['week'] ), '' === $change ? '' : ' (' . $change . ')' );
 		$lines[] = sprintf( 'From: %s different addresses', number_format_i18n( $s['addresses_week'] ) );
+		if ( null !== $s['watched'] ) {
+			$lines[] = sprintf( '%s: %s requests', self::WATCHED_LABEL, number_format_i18n( $s['watched']['week'] ) );
+		}
 		$lines[] = sprintf( 'Bans in force now: %s', number_format_i18n( $s['bans_active'] ) );
 		$lines[] = sprintf( 'Addresses on the list: %s', number_format_i18n( $s['list_size'] ) );
 

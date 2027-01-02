@@ -21,17 +21,33 @@ if ( ! defined( 'ABSPATH' ) ) {
 
 class TFWP_Jail_XMLRPC_Abuse extends TFWP_Jail {
 
+	/** Methods worth naming in the trail, by what they are for. */
+	const KINDS = array(
+		'system.multicall'                 => 'batch',
+		'pingback.ping'                    => 'pingback',
+		'pingback.extensions.getPingbacks' => 'pingback',
+		'wp.getUsersBlogs'                 => 'sign-in',
+		'blogger.getUsersBlogs'            => 'sign-in',
+		'metaWeblog.getUsersBlogs'         => 'sign-in',
+	);
+
 	/** @var int Calls seen in this request. */
 	private $calls = 0;
 
 	/** @var int Weight accumulated but not yet written. */
 	private $pending = 0;
 
-	/** @var string Last method name seen, for the audit trail. */
-	private $last = '';
+	/** @var string Coarse kind of the calls seen, for the audit trail. */
+	private $kind = 'other';
 
 	/** @var bool */
 	private $flush_hooked = false;
+
+	/** @var int|null Weight already counted in the window before this request. */
+	private $prior = null;
+
+	/** @var bool Whether this request has been counted early to refuse it. */
+	private $flushed_early = false;
 
 	public function name() {
 		return 'xmlrpc_abuse';
@@ -86,7 +102,9 @@ class TFWP_Jail_XMLRPC_Abuse extends TFWP_Jail {
 		$method = is_string( $method ) ? substr( $method, 0, 60 ) : '';
 
 		++$this->calls;
-		$this->last     = $method;
+		if ( isset( self::KINDS[ $method ] ) ) {
+			$this->kind = self::KINDS[ $method ];
+		}
 		$this->pending += $this->weight_for( $method );
 
 		$trigger = max( 2, (int) $this->config( 'batch_calls', 4 ) );
@@ -102,6 +120,16 @@ class TFWP_Jail_XMLRPC_Abuse extends TFWP_Jail {
 		// early if it could already trip the jail, so that an amplified request is
 		// acted on even if the process dies before shutdown.
 		if ( $this->pending >= $this->threshold() ) {
+			$this->flush();
+			return;
+		}
+
+		// Calls spread over several requests reach the threshold too. Waiting for
+		// shutdown would serve the request that did it, so an enforcing jail
+		// counts that one now. Once: an address that cannot be banned must not
+		// cost a row for every call in a batch.
+		if ( ! $this->flushed_early && $this->enforces() && $this->prior_weight() + $this->pending >= $this->threshold() ) {
+			$this->flushed_early = true;
 			$this->flush();
 			return;
 		}
@@ -123,7 +151,14 @@ class TFWP_Jail_XMLRPC_Abuse extends TFWP_Jail {
 		$weight        = $this->pending;
 		$this->pending = 0;
 
-		$this->record_hit( '', $weight, sprintf( 'calls=%d last=%s', $this->calls, $this->last ) );
+		$this->record_hit( '', $weight, sprintf( 'calls=%d kind=%s', $this->calls, $this->kind ) );
+	}
+
+	private function prior_weight() {
+		if ( null === $this->prior ) {
+			$this->prior = (int) TFWP_Jail_Manager::weight_since( TFWP_IP::client_ip(), $this->name(), time() - $this->window() );
+		}
+		return $this->prior;
 	}
 
 	private function weight_for( $method ) {

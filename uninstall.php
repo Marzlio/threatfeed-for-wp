@@ -24,7 +24,7 @@ function tfwp_uninstall_site() {
 	global $wpdb;
 	delete_option( 'tfwp_wp_day_optin' );
 
-	foreach ( array( 'tfwp_diagnostic_poll', 'tfwp_sync', 'tfwp_sync_now', 'tfwp_heartbeat', 'tfwp_report_flush', 'tfwp_cleanup', 'tfwp_export_cron', 'tfwp_weekly_summary', 'tfwp_vuln_check' ) as $tfwp_hook ) {
+	foreach ( array( 'tfwp_diagnostic_poll', 'tfwp_sync', 'tfwp_sync_now', 'tfwp_heartbeat', 'tfwp_blocks_flush', 'tfwp_report_flush', 'tfwp_cleanup', 'tfwp_export_cron', 'tfwp_weekly_summary', 'tfwp_vuln_check' ) as $tfwp_hook ) {
 		// Every event on the hook, whatever arguments it was scheduled with.
 		wp_unschedule_hook( $tfwp_hook );
 	}
@@ -42,6 +42,10 @@ function tfwp_uninstall_site() {
 		'tfwp_block_days',
 		'tfwp_block_ips',
 		'tfwp_rate',
+		'tfwp_watchlist',
+		'tfwp_watchlist_import',
+		'tfwp_watchlist_old',
+		'tfwp_watch_ips',
 		'tfwp_wp_day',
 	);
 
@@ -50,7 +54,7 @@ function tfwp_uninstall_site() {
 		$wpdb->query( "DROP TABLE IF EXISTS {$tfwp_table}" ); // phpcs:ignore WordPress.DB
 	}
 
-	foreach ( array( 'tfwp_diagnostic_state', 'tfwp_lock_diagnostics', 'tfwp_settings', 'tfwp_connection', 'tfwp_connection_secret', 'tfwp_db_version', 'tfwp_local_installation', 'tfwp_sync_state', 'tfwp_decision_log', 'tfwp_report_state', 'tfwp_cleanup_at', 'tfwp_report_pending_batch', 'tfwp_lock_sync', 'tfwp_lock_report', 'tfwp_lock_export', 'tfwp_sync_requested', 'tfwp_heartbeat_state', 'tfwp_blocks_state', 'tfwp_blocks_pending_batch', 'tfwp_lock_blocks', 'tfwp_summary_state', 'tfwp_2fa_in_use', 'tfwp_vuln_state', 'tfwp_rescue_state', 'tfwp_lock_rescue', 'tfwp_lock_vuln', 'tfwp_blocklist_merged', 'tfwp_allowlist_unseeded', 'tfwp_report_held_batch', 'tfwp_report_days' ) as $tfwp_option ) {
+	foreach ( array( 'tfwp_diagnostic_state', 'tfwp_lock_diagnostics', 'tfwp_settings', 'tfwp_connection', 'tfwp_connection_secret', 'tfwp_db_version', 'tfwp_local_installation', 'tfwp_sync_state', 'tfwp_decision_log', 'tfwp_report_state', 'tfwp_cleanup_at', 'tfwp_report_pending_batch', 'tfwp_report_destination', 'tfwp_lock_sync', 'tfwp_lock_report', 'tfwp_lock_export', 'tfwp_sync_requested', 'tfwp_heartbeat_state', 'tfwp_blocks_state', 'tfwp_blocks_pending_batch', 'tfwp_blocks_destination', 'tfwp_lock_blocks', 'tfwp_summary_state', 'tfwp_2fa_in_use', 'tfwp_vuln_state', 'tfwp_rescue_state', 'tfwp_lock_rescue', 'tfwp_lock_vuln', 'tfwp_blocklist_merged', 'tfwp_allowlist_unseeded', 'tfwp_report_held_batch', 'tfwp_report_days', 'tfwp_watch_state', 'tfwp_watch_entries', 'tfwp_watch_pending_batch' ) as $tfwp_option ) {
 		delete_option( $tfwp_option );
 	}
 
@@ -71,7 +75,7 @@ function tfwp_uninstall_site() {
 	// other plugin's cache, and on some hosts every other site's. The only entries
 	// left behind are cached lookup verdicts, which are keyed by a hash, cannot be
 	// listed, and expire on their own within twelve hours.
-	foreach ( array( 'tfwp_breaker_feed', 'tfwp_breaker_lookup', 'tfwp_breaker_report', 'tfwp_blocklist_count', 'tfwp_export_lock', 'tfwp_sync_lock', 'tfwp_report_shutdown_flush', 'tfwp_schema_retry', 'tfwp_heartbeat_unsupported', 'tfwp_blocks_unsupported', 'tfwp_vuln_unsupported', 'tfwp_rescue_throttle' ) as $tfwp_transient ) {
+	foreach ( array( 'tfwp_breaker_feed', 'tfwp_breaker_lookup', 'tfwp_breaker_report', 'tfwp_blocklist_count', 'tfwp_export_lock', 'tfwp_sync_lock', 'tfwp_report_shutdown_flush', 'tfwp_schema_retry', 'tfwp_heartbeat_unsupported', 'tfwp_blocks_unsupported', 'tfwp_vuln_unsupported', 'tfwp_rescue_throttle', 'tfwp_breaker_watch', 'tfwp_watch_unsupported' ) as $tfwp_transient ) {
 		delete_transient( $tfwp_transient );
 	}
 	// Downloaded feeds. Only the files this plugin writes are removed, never the

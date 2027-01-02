@@ -28,6 +28,12 @@ class TFWP_API {
 	const BREAKER_BASE      = 300;  // 5 minutes
 	const BREAKER_MAX       = 1800; // 30 minutes
 
+	/** Whole-request limit for a heartbeat, in seconds. */
+	const HEARTBEAT_TIMEOUT = 10;
+
+	/** Limit for DNS, TCP and TLS within that, in seconds. */
+	const HEARTBEAT_CONNECT_TIMEOUT = 8;
+
 	/** Wait this long after a 429 or 503 that names no Retry-After. */
 	const DEFAULT_RETRY_AFTER = 60;
 
@@ -41,9 +47,11 @@ class TFWP_API {
 	 * @param bool   $ignore_breaker Try even while the breaker is open. For a
 	 *                               person pressing "Sync now", who needs the
 	 *                               real answer rather than "paused".
+	 * @param string $bucket         Circuit breaker to use. The watch list has its
+	 *                               own, so its failures never pause the blocklist.
 	 * @return array|WP_Error {status:int, etag:string, file:string, trailer:bool, contract:string, generation:string, cursor:string, delta:string, membership_hash:string}
 	 */
-	public static function fetch_feed( $feed_type, $destination, $etag = '', $min_confidence = 0, $ignore_breaker = false ) {
+	public static function fetch_feed( $feed_type, $destination, $etag = '', $min_confidence = 0, $ignore_breaker = false, $bucket = 'feed' ) {
 		// Ask for the closing "# end count=N" line. A server that predates it
 		// ignores the parameter and says so by not sending X-Feed-Trailer.
 		$query = array( 'trailer' => 1 );
@@ -55,8 +63,8 @@ class TFWP_API {
 		if ( is_wp_error( $url ) ) {
 			return $url;
 		}
-		if ( ! $ignore_breaker && self::breaker_open( 'feed' ) ) {
-			return self::breaker_error( 'feed', 'Feed requests are paused' );
+		if ( ! $ignore_breaker && self::breaker_open( $bucket ) ) {
+			return self::breaker_error( $bucket, 'Feed requests are paused' );
 		}
 
 		$headers                      = self::headers();
@@ -85,14 +93,14 @@ class TFWP_API {
 		);
 
 		if ( is_wp_error( $response ) ) {
-			self::breaker_fail( 'feed', $response->get_error_message() );
+			self::breaker_fail( $bucket, $response->get_error_message() );
 			return $response;
 		}
 
 		$code = (int) wp_remote_retrieve_response_code( $response );
 
 		if ( 304 === $code ) {
-			self::breaker_reset( 'feed' );
+			self::breaker_reset( $bucket );
 			return array_merge(
 				array(
 					'status'  => 304,
@@ -110,7 +118,7 @@ class TFWP_API {
 			if ( is_readable( $destination ) ) {
 				$body = (string) file_get_contents( $destination, false, null, 0, 600 ); // phpcs:ignore WordPress.WP.AlternativeFunctions
 			}
-			return self::http_error( $code, $response, 'feed', $body, 'tfwp_feed_http_' );
+			return self::http_error( $code, $response, $bucket, $body, 'tfwp_feed_http_' );
 		}
 
 		// A response with a declared length that arrived short was cut off. Only
@@ -127,12 +135,12 @@ class TFWP_API {
 					$actual,
 					(int) $declared
 				);
-				self::breaker_fail( 'feed', $message );
+				self::breaker_fail( $bucket, $message );
 				return new WP_Error( 'tfwp_feed_truncated', $message );
 			}
 		}
 
-		self::breaker_reset( 'feed' );
+		self::breaker_reset( $bucket );
 
 		return array_merge(
 			array(
@@ -363,29 +371,43 @@ class TFWP_API {
 	/**
 	 * Tell the server this site is alive and how it is doing.
 	 *
-	 * Deliberately outside the circuit breaker and with a short timeout: it is
+	 * Deliberately outside the circuit breaker and with a bounded timeout: it is
 	 * the least important call there is, and a failure here must never pause
 	 * feed syncs or reports, or be paused by them.
 	 *
-	 * @param array $payload
+	 * @param array      $payload
+	 * @param array|null $attempt Filled with what the request did, for the log:
+	 *                            errno, elapsed_ms, timeout_s, connect_s,
+	 *                            ip_resolve, family and bytes. Never the key, the
+	 *                            payload or an address. Stays null when no request
+	 *                            was made.
+	 * @param bool       $ipv4    Ask for IPv4. False leaves the choice to cURL.
 	 * @return array|WP_Error
 	 */
-	public static function heartbeat( array $payload ) {
-		$url = self::url( '/api/client/heartbeat' );
+	public static function heartbeat( array $payload, &$attempt = null, $ipv4 = true ) {
+		$attempt = null;
+		$url     = self::url( '/api/client/heartbeat' );
 		if ( is_wp_error( $url ) ) {
 			return $url;
 		}
 
-		$response = wp_remote_post(
+		$body     = (string) wp_json_encode( $payload );
+		$timeout  = max( 1, (int) apply_filters( 'tfwp_heartbeat_timeout', self::HEARTBEAT_TIMEOUT ) );
+		$connect  = (int) apply_filters( 'tfwp_heartbeat_connect_timeout', self::HEARTBEAT_CONNECT_TIMEOUT );
+		$connect  = max( 1, min( $timeout, $connect ) );
+		$response = self::timed_post(
 			$url,
 			array(
 				'headers'             => array_merge( self::headers(), array( 'Content-Type' => 'application/json' ) ),
-				'body'                => wp_json_encode( $payload ),
-				'timeout'             => (int) apply_filters( 'tfwp_heartbeat_timeout', 5 ),
+				'body'                => $body,
+				'timeout'             => $timeout,
 				'user-agent'          => self::user_agent(),
 				'redirection'         => 0,
 				'limit_response_size' => self::JSON_RESPONSE_LIMIT + 1,
-			)
+			),
+			$connect,
+			$ipv4 && apply_filters( 'tfwp_heartbeat_ipv4', true ),
+			$attempt
 		);
 
 		if ( is_wp_error( $response ) ) {
@@ -407,6 +429,82 @@ class TFWP_API {
 		}
 		$decoded = json_decode( $body, true );
 		return is_array( $decoded ) ? $decoded : array();
+	}
+
+	/**
+	 * A POST with its own connect timeout and, optionally, IPv4 only, timed.
+	 *
+	 * WordPress passes neither setting through its request arguments, so both
+	 * are set on the cURL handle, for this URL and for the length of this call.
+	 * Without the cURL transport neither applies and the request goes as usual.
+	 *
+	 * @param string     $url
+	 * @param array      $args    wp_remote_post() arguments, with timeout and body.
+	 * @param int        $connect Connect timeout in seconds.
+	 * @param bool       $ipv4    Resolve to IPv4 only.
+	 * @param array|null $attempt Filled with what the request did.
+	 * @return array|WP_Error
+	 */
+	private static function timed_post( $url, array $args, $connect, $ipv4, &$attempt ) {
+		$curl    = null;
+		$errno   = 0;
+		$family  = '';
+		$resolve = 'any';
+
+		$configure = static function ( &$handle, $parsed_args = array(), $target = '' ) use ( $url, $connect, $ipv4, &$curl, &$resolve ) {
+			if ( $target !== $url ) {
+				return;
+			}
+			$curl = $handle;
+			// phpcs:disable WordPress.WP.AlternativeFunctions.curl_curl_setopt -- tuning the handle WordPress itself created.
+			curl_setopt( $handle, CURLOPT_CONNECTTIMEOUT, $connect );
+			if ( $ipv4 && defined( 'CURLOPT_IPRESOLVE' ) && defined( 'CURL_IPRESOLVE_V4' ) && curl_setopt( $handle, CURLOPT_IPRESOLVE, CURL_IPRESOLVE_V4 ) ) {
+				$resolve = 'ipv4';
+			}
+			// phpcs:enable
+		};
+
+		// Read while the transport still holds the handle, on success or failure.
+		$inspect = static function () use ( &$curl, &$errno, &$family ) {
+			if ( null === $curl ) {
+				return;
+			}
+			// phpcs:disable WordPress.WP.AlternativeFunctions
+			$errno   = (int) curl_errno( $curl );
+			$address = (string) curl_getinfo( $curl, CURLINFO_PRIMARY_IP );
+			// phpcs:enable
+			if ( '' !== $address ) {
+				$family = false === strpos( $address, ':' ) ? 'ipv4' : 'ipv6';
+			}
+		};
+
+		add_action( 'http_api_curl', $configure, PHP_INT_MAX, 3 );
+		add_action( 'requests-curl.after_send', $inspect, 10, 0 );
+		$started = microtime( true );
+		try {
+			$response = wp_remote_post( $url, $args );
+		} finally {
+			remove_action( 'http_api_curl', $configure, PHP_INT_MAX );
+			remove_action( 'requests-curl.after_send', $inspect, 10 );
+		}
+		$elapsed = (int) round( ( microtime( true ) - $started ) * 1000 );
+
+		if ( ! $errno && is_wp_error( $response ) && preg_match( '/cURL error (\d+):/', $response->get_error_message(), $match ) ) {
+			$errno = (int) $match[1];
+		}
+
+		$attempt = array(
+			'errno'      => $errno ? $errno : '-',
+			'elapsed_ms' => $elapsed,
+			'timeout_s'  => (int) $args['timeout'],
+			// Not in force when another transport carried the request.
+			'connect_s'  => null === $curl ? '-' : $connect,
+			'ip_resolve' => null === $curl ? '-' : $resolve,
+			'family'     => '' === $family ? 'unknown' : $family,
+			'bytes'      => strlen( $args['body'] ),
+		);
+
+		return $response;
 	}
 
 	/**
@@ -465,7 +563,7 @@ class TFWP_API {
 	 * because the first check for a site makes the server look up every name
 	 * it has not seen before.
 	 *
-	 * @param array $payload {source_host, core, plugins[], themes[]}
+	 * @param array $payload {source_host, core, plugins[], themes[], pending_items[]?}
 	 * @return array|WP_Error
 	 */
 	public static function vulnerabilities( array $payload ) {

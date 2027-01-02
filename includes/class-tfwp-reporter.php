@@ -72,6 +72,12 @@ class TFWP_Reporter {
 	/** Local only. The atomic evidence comparison includes this per-write ID. */
 	private const GENERATION_KEY = '_tfwp_generation';
 
+	/** Local only. Which server and key a queued row was collected for. */
+	private const DESTINATION_KEY = '_tfwp_destination';
+
+	/** The connection that rows queued before they were stamped belong to. */
+	const LEGACY_OPTION = 'tfwp_report_destination';
+
 	/** Batches set aside so the reports behind them can go. */
 	const HELD_OPTION = 'tfwp_report_held_batch';
 	const MAX_HELD    = 3;
@@ -84,6 +90,15 @@ class TFWP_Reporter {
 
 	/** The categories the report API validates against. */
 	const CATEGORIES = array( 'login_fail', 'xmlrpc_abuse', 'path_scan', 'user_enum', 'rest_abuse', 'other' );
+
+	/** What each category means, for the alert mail. */
+	const ALERT_EVENTS = array(
+		'login_fail'   => 'repeated failed logins',
+		'xmlrpc_abuse' => 'XML-RPC abuse',
+		'path_scan'    => 'probing for files',
+		'user_enum'    => 'looking for usernames',
+		'rest_abuse'   => 'repeated refused REST requests',
+	);
 
 	/**
 	 * Evidence keys that describe what this site decided to do, not what it saw.
@@ -112,7 +127,41 @@ class TFWP_Reporter {
 		add_action( self::CLEANUP_HOOK, array( __CLASS__, 'prune' ) );
 		add_action( 'shutdown', array( __CLASS__, 'maybe_flush_on_shutdown' ), 999 );
 
+		self::remember_destination();
 		self::ensure_scheduled();
+	}
+
+	/**
+	 * Record, once, the connection this site had when rows started to be
+	 * stamped. Never updated: rows without a stamp stay with that connection.
+	 */
+	public static function remember_destination() {
+		if ( false === get_option( self::LEGACY_OPTION, false ) && TFWP_Settings::configured() && ! wp_installing() ) {
+			add_option( self::LEGACY_OPTION, self::row_destination() );
+		}
+	}
+
+	private static function row_destination() {
+		return hash_hmac( 'sha256', wp_json_encode( array( TFWP_Settings::api_url(), TFWP_Settings::api_key() ) ), wp_salt() );
+	}
+
+	/**
+	 * SQL condition for queue rows that may go to the current server.
+	 *
+	 * @param array $args Receives the values for its placeholders.
+	 * @return string
+	 */
+	private static function sendable_sql( array &$args ) {
+		global $wpdb;
+
+		$current = self::row_destination();
+		$legacy  = get_option( self::LEGACY_OPTION, false );
+		$stamp   = '"' . self::DESTINATION_KEY . '":';
+		$args[]  = '%' . $wpdb->esc_like( $stamp . '"' . $current . '"' ) . '%';
+		$args[]  = ( false === $legacy || $legacy === $current ) ? 1 : 0;
+		$args[]  = '%' . $wpdb->esc_like( $stamp ) . '%';
+
+		return '( evidence LIKE %s OR ( %d = 1 AND ( evidence IS NULL OR evidence NOT LIKE %s ) ) )';
 	}
 
 	/**
@@ -158,7 +207,7 @@ class TFWP_Reporter {
 
 		// Drop the enforcement decision before anything is stored. A later flush
 		// then cannot turn "this site banned it" into a second, independent claim.
-		unset( $evidence[ self::GENERATION_KEY ] );
+		unset( $evidence[ self::GENERATION_KEY ], $evidence[ self::DESTINATION_KEY ] );
 		$evidence = self::evidence_for_report( $evidence );
 		if ( null === $evidence ) {
 			return false;
@@ -174,8 +223,9 @@ class TFWP_Reporter {
 		// A manual report can reopen with identical values in the same second.
 		// Store the ID in the existing JSON, including for empty/oversized detail,
 		// so every upsert changes the snapshot without a table migration.
-		$evidence[ self::GENERATION_KEY ] = wp_generate_uuid4();
-		$json                             = wp_json_encode( $evidence );
+		$evidence[ self::GENERATION_KEY ]  = wp_generate_uuid4();
+		$evidence[ self::DESTINATION_KEY ] = self::row_destination();
+		$json                              = wp_json_encode( $evidence );
 		if ( ! is_string( $json ) ) {
 			return false;
 		}
@@ -230,9 +280,11 @@ class TFWP_Reporter {
 		}
 
 		$table    = TFWP_Install::table( 'report_queue' );
+		$args     = array();
+		$sendable = self::sendable_sql( $args );
 		$suppress = $wpdb->suppress_errors( true );
-		// phpcs:ignore WordPress.DB.DirectDatabaseQuery, WordPress.DB.PreparedSQL.InterpolatedNotPrepared
-		$count = $wpdb->get_var( "SELECT COUNT(*) FROM {$table} WHERE sent_at = 0" );
+		// phpcs:ignore WordPress.DB.DirectDatabaseQuery, WordPress.DB.PreparedSQL.InterpolatedNotPrepared, WordPress.DB.PreparedSQL.NotPrepared, WordPress.DB.PreparedSQLPlaceholders.UnfinishedPrepare
+		$count = $wpdb->get_var( $wpdb->prepare( "SELECT COUNT(*) FROM {$table} WHERE sent_at = 0 AND {$sendable}", $args ) );
 		$wpdb->suppress_errors( $suppress );
 
 		if ( null === $count || ! is_numeric( $count ) ) {
@@ -254,18 +306,21 @@ class TFWP_Reporter {
 			return array();
 		}
 
-		$table = TFWP_Install::table( 'report_queue' );
-		$limit = max( 1, min( 500, (int) $limit ) );
+		$table    = TFWP_Install::table( 'report_queue' );
+		$limit    = max( 1, min( 500, (int) $limit ) );
+		$args     = array();
+		$sendable = self::sendable_sql( $args );
+		$args[]   = $limit;
 
 		$suppress = $wpdb->suppress_errors( true );
 		// phpcs:disable WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- table name from $wpdb->prefix; identifiers cannot be placeholders before WordPress 6.2.
 		// phpcs:ignore WordPress.DB.DirectDatabaseQuery -- custom table.
 		$rows = $wpdb->get_results(
 			$wpdb->prepare(
-				// phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- table name.
+				// phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- table name and placeholders.
 				"SELECT id, ip_text, category, reason, created_at, attempts, sent_at
-				 FROM {$table} ORDER BY (sent_at = 0) DESC, created_at ASC, id ASC LIMIT %d",
-				$limit
+				 FROM {$table} WHERE sent_at > 0 OR {$sendable} ORDER BY (sent_at = 0) DESC, created_at ASC, id ASC LIMIT %d",
+				$args
 			),
 			ARRAY_A
 		);
@@ -288,9 +343,11 @@ class TFWP_Reporter {
 		}
 
 		$table    = TFWP_Install::table( 'report_queue' );
+		$args     = array();
+		$sendable = self::sendable_sql( $args );
 		$suppress = $wpdb->suppress_errors( true );
-		// phpcs:ignore WordPress.DB.DirectDatabaseQuery, WordPress.DB.PreparedSQL.InterpolatedNotPrepared
-		$created = $wpdb->get_var( "SELECT MIN(created_at) FROM {$table} WHERE sent_at = 0" );
+		// phpcs:ignore WordPress.DB.DirectDatabaseQuery, WordPress.DB.PreparedSQL.InterpolatedNotPrepared, WordPress.DB.PreparedSQL.NotPrepared, WordPress.DB.PreparedSQLPlaceholders.UnfinishedPrepare
+		$created = $wpdb->get_var( $wpdb->prepare( "SELECT MIN(created_at) FROM {$table} WHERE sent_at = 0 AND {$sendable}", $args ) );
 		$wpdb->suppress_errors( $suppress );
 		if ( null === $created || '' === $created ) {
 			return null;
@@ -460,6 +517,8 @@ class TFWP_Reporter {
 			}
 		}
 		$set_aside = self::locks_by_id( $held );
+		$bound     = array();
+		$sendable  = $resuming ? '1 = 1' : self::sendable_sql( $bound );
 
 		if ( ! empty( $ids ) ) {
 			$ids          = array_slice( $ids, 0, $limit );
@@ -469,8 +528,8 @@ class TFWP_Reporter {
 				$wpdb->prepare(
 					// phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- placeholders are generated, values are prepared.
 					"SELECT id, ip_text, category, reason, evidence, attempts, sent_at
-					 FROM {$table} WHERE id IN ({$placeholders}) AND sent_at = 0 ORDER BY created_at ASC, id ASC",
-					$ids
+					 FROM {$table} WHERE id IN ({$placeholders}) AND sent_at = 0 AND {$sendable} ORDER BY created_at ASC, id ASC",
+					array_merge( $ids, $bound )
 				)
 			);
 			// phpcs:enable WordPress.DB.PreparedSQL.InterpolatedNotPrepared, WordPress.DB.PreparedSQLPlaceholders.UnfinishedPrepare
@@ -481,8 +540,8 @@ class TFWP_Reporter {
 				$wpdb->prepare(
 					// phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- table name.
 					"SELECT id, ip_text, category, reason, evidence, attempts, sent_at
-					 FROM {$table} WHERE sent_at = 0 ORDER BY created_at ASC, id ASC LIMIT %d",
-					$limit + count( $set_aside )
+					 FROM {$table} WHERE sent_at = 0 AND {$sendable} ORDER BY created_at ASC, id ASC LIMIT %d",
+					array_merge( $bound, array( $limit + count( $set_aside ) ) )
 				)
 			);
 			// phpcs:enable WordPress.DB.PreparedSQL.InterpolatedNotPrepared
@@ -810,7 +869,7 @@ class TFWP_Reporter {
 
 		$decoded = json_decode( (string) $row['evidence'], true );
 		if ( is_array( $decoded ) ) {
-			unset( $decoded[ self::GENERATION_KEY ] );
+			unset( $decoded[ self::GENERATION_KEY ], $decoded[ self::DESTINATION_KEY ] );
 		}
 		$evidence = self::evidence_for_report( is_array( $decoded ) ? $decoded : array() );
 		if ( null === $evidence ) {
@@ -1221,11 +1280,13 @@ class TFWP_Reporter {
 			if ( ! is_array( $item ) ) {
 				continue;
 			}
-			$lines[] = sprintf(
+			// What happened, from the category. The stored reason is not quoted.
+			$category = isset( $item['category'] ) ? (string) $item['category'] : 'other';
+			$lines[]  = sprintf(
 				'- %s  %s  %s',
 				isset( $item['value'] ) ? (string) $item['value'] : 'unknown',
-				isset( $item['category'] ) ? (string) $item['category'] : 'other',
-				isset( $item['reason'] ) ? (string) $item['reason'] : ''
+				$category,
+				self::ALERT_EVENTS[ $category ] ?? 'detected by this site'
 			);
 		}
 
@@ -1236,12 +1297,9 @@ class TFWP_Reporter {
 				if ( ! is_array( $row ) ) {
 					continue;
 				}
-				$lines[] = sprintf(
-					'- %s: %s',
-					isset( $row['value'] ) ? (string) $row['value'] : 'unknown',
-					isset( $row['reason'] ) ? (string) $row['reason'] : 'no reason given'
-				);
+				$lines[] = '- ' . ( isset( $row['value'] ) ? (string) $row['value'] : 'unknown' );
 			}
+			$lines[] = 'The reason for each is in the activity log on the site.';
 		}
 
 		$lines[] = '';
@@ -1795,9 +1853,12 @@ class TFWP_Reporter {
 	private static function waiting_rows( $limit ) {
 		global $wpdb;
 
-		$table = TFWP_Install::table( 'report_queue' );
-		// phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- table name.
-		return self::read_rows( $wpdb->prepare( "SELECT id, ip_text, category, reason, evidence, attempts, sent_at FROM {$table} WHERE sent_at = 0 ORDER BY created_at ASC, id ASC LIMIT %d", $limit ) );
+		$table    = TFWP_Install::table( 'report_queue' );
+		$args     = array();
+		$sendable = self::sendable_sql( $args );
+		$args[]   = $limit;
+		// phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared, WordPress.DB.PreparedSQL.NotPrepared, WordPress.DB.PreparedSQLPlaceholders.UnfinishedPrepare -- table name and placeholders.
+		return self::read_rows( $wpdb->prepare( "SELECT id, ip_text, category, reason, evidence, attempts, sent_at FROM {$table} WHERE sent_at = 0 AND {$sendable} ORDER BY created_at ASC, id ASC LIMIT %d", $args ) );
 	}
 
 	/** @return array|null */
@@ -1818,7 +1879,9 @@ class TFWP_Reporter {
 	 * Batches waiting for a person: those set aside, and the pending one when it
 	 * is blocked on an error.
 	 *
-	 * @return array<int,array{id:string,count:int,since:int,reason:string}>
+	 * Rows collected for another connection are listed last, marked foreign.
+	 *
+	 * @return array<int,array{id:string,count:int,since:int,reason:string,foreign?:bool}>
 	 */
 	public static function held() {
 		$out  = array();
@@ -1842,7 +1905,61 @@ class TFWP_Reporter {
 				'reason' => (string) $state['last_error'],
 			);
 		}
+
+		$foreign = self::foreign_rows();
+		if ( $foreign ) {
+			$out[] = array(
+				'id'      => '',
+				'count'   => count( $foreign ),
+				'since'   => (int) min( array_column( $foreign, 'created_at' ) ),
+				'reason'  => 'Collected for a different server or API key, so they will not be sent to this one. Restore that connection to send them.',
+				'foreign' => true,
+			);
+		}
 		return $out;
+	}
+
+	/**
+	 * Unsent rows collected for another connection, leaving out those that a
+	 * held or pending batch already lists.
+	 *
+	 * @return array[]
+	 */
+	private static function foreign_rows() {
+		global $wpdb;
+
+		if ( ! TFWP_Install::table_exists( 'report_queue' ) ) {
+			return array();
+		}
+
+		$table    = TFWP_Install::table( 'report_queue' );
+		$args     = array();
+		$sendable = self::sendable_sql( $args );
+		$suppress = $wpdb->suppress_errors( true );
+		// phpcs:disable WordPress.DB.PreparedSQL.InterpolatedNotPrepared, WordPress.DB.PreparedSQL.NotPrepared, WordPress.DB.PreparedSQLPlaceholders.UnfinishedPrepare -- table name and placeholders.
+		// phpcs:ignore WordPress.DB.DirectDatabaseQuery -- custom table.
+		$rows = $wpdb->get_results( $wpdb->prepare( "SELECT id, created_at FROM {$table} WHERE sent_at = 0 AND NOT ( {$sendable} )", $args ), ARRAY_A );
+		// phpcs:enable WordPress.DB.PreparedSQL.InterpolatedNotPrepared, WordPress.DB.PreparedSQL.NotPrepared, WordPress.DB.PreparedSQLPlaceholders.UnfinishedPrepare
+		$wpdb->suppress_errors( $suppress );
+		if ( ! is_array( $rows ) || ! $rows ) {
+			return array();
+		}
+
+		$held    = get_option( self::HELD_OPTION, array() );
+		$listed  = self::locks_by_id( is_array( $held ) ? $held : array() );
+		$pending = get_option( self::PENDING_BATCH_OPTION, null );
+		foreach ( is_array( $pending ) ? (array) ( $pending['ids'] ?? array() ) : array() as $id ) {
+			$listed[ (int) $id ] = true;
+		}
+
+		return array_values(
+			array_filter(
+				$rows,
+				static function ( $row ) use ( $listed ) {
+					return ! isset( $listed[ (int) $row['id'] ] );
+				}
+			)
+		);
 	}
 
 	/**
@@ -1875,6 +1992,18 @@ class TFWP_Reporter {
 
 			$count = array_sum( array_column( $batches, 'count' ) );
 			$state = self::state();
+
+			if ( ! $discard && ! array_filter(
+				$batches,
+				static function ( $batch ) {
+					return empty( $batch['foreign'] );
+				}
+			) ) {
+				return array(
+					'ok'      => false,
+					'message' => 'These reports were collected for a different server or API key and cannot be sent to this one. Discard them, or restore that connection.',
+				);
+			}
 
 			if ( $discard ) {
 				$all = get_option( self::HELD_OPTION, array() );
@@ -1914,6 +2043,14 @@ class TFWP_Reporter {
 				update_option( self::STATE_OPTION, $state, false );
 			}
 
+			// With the batches gone, every row for another connection shows here.
+			$foreign = self::foreign_rows();
+			if ( $discard ) {
+				$count += self::delete( array_column( $foreign, 'id' ) );
+			} else {
+				$count -= count( $foreign );
+			}
+
 			TFWP_Failsafe::log(
 				$discard ? 'report_batch_discarded' : 'report_batch_requeued',
 				array( 'reason' => sprintf( '%d report(s)', $count ) )
@@ -1923,7 +2060,8 @@ class TFWP_Reporter {
 				'ok'      => true,
 				'message' => $discard
 					? sprintf( 'Discarded %d held report(s).', $count )
-					: sprintf( '%d held report(s) are back in the queue and will go under a new batch ID.', $count ),
+					: sprintf( '%d held report(s) are back in the queue and will go under a new batch ID.', $count )
+						. ( $foreign ? sprintf( ' %d collected for a different connection stay held.', count( $foreign ) ) : '' ),
 			);
 		} finally {
 			TFWP_Lock::release( 'report', $lock );
@@ -2059,6 +2197,10 @@ class TFWP_Reporter {
 			$outcome = substr( $failure, 5 );
 		}
 		unset( $state['failure_code'] );
+		if ( isset( $state['last_error'] ) ) {
+			// A fault with no server error behind it arose on this site.
+			$state['last_error_code'] = '' !== $failure ? $failure : 'local';
+		}
 		$history[] = array(
 			'utc'       => gmdate( 'Y-m-d H:i:s', $state['last_run'] ),
 			'outcome'   => $outcome,

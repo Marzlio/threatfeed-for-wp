@@ -26,11 +26,17 @@ class TFWP_Store {
 	 */
 	const MERGED_OPTION = 'tfwp_blocklist_merged';
 
+	/** Ranges in the watch list, 0 without one. Autoloaded, like the flag above. */
+	const WATCH_OPTION = 'tfwp_watch_entries';
+
 	/** Rows read per step while merging the staging table. */
 	const MERGE_PAGE = 5000;
 
 	/** @var array<string,bool> */
 	private static $blocked = array();
+
+	/** @var array<string,bool> */
+	private static $watched = array();
 
 	/**
 	 * Is this address inside any listed range?
@@ -85,6 +91,53 @@ class TFWP_Store {
 
 		self::$blocked[ $ip ] = $hit;
 		return $hit;
+	}
+
+	/**
+	 * Is this address on the watch list: listed, but from a country the site's
+	 * owner chose not to block?
+	 *
+	 * A watched address is never refused for being listed, so this wins over
+	 * the blocklist. Without a watch list, or with watching off, it costs no
+	 * query; otherwise one index row. The watch list is always stored merged.
+	 *
+	 * @param string $ip
+	 * @return bool
+	 */
+	public static function is_watched( $ip ) {
+		global $wpdb;
+
+		if ( ! get_option( self::WATCH_OPTION ) || ! TFWP_Settings::get( 'watch_enabled', 1 ) ) {
+			return false;
+		}
+		$bin = TFWP_IP::to_binary( $ip );
+		if ( false === $bin ) {
+			return false;
+		}
+		if ( isset( self::$watched[ $ip ] ) ) {
+			return self::$watched[ $ip ];
+		}
+
+		$table = TFWP_Install::table( 'watchlist' );
+		$hex   = bin2hex( $bin );
+
+		$suppress = $wpdb->suppress_errors( true );
+		$end      = $wpdb->get_var(
+			$wpdb->prepare(
+				"SELECT HEX(ip_end) FROM {$table} WHERE ip_start <= UNHEX(%s) ORDER BY ip_start DESC LIMIT 1", // phpcs:ignore WordPress.DB.PreparedSQL
+				$hex
+			)
+		); // phpcs:ignore WordPress.DB.DirectDatabaseQuery
+		$wpdb->suppress_errors( $suppress );
+
+		self::$watched[ $ip ] = ( null !== $end && strcasecmp( (string) $end, $hex ) >= 0 );
+		return self::$watched[ $ip ];
+	}
+
+	/** Forget what was looked up, after a list changed under this request. */
+	public static function forget_lookups() {
+		self::$blocked = array();
+		self::$watched = array();
 	}
 
 	/**
@@ -185,15 +238,15 @@ class TFWP_Store {
 	 *
 	 * @return bool
 	 */
-	public static function prepare_import() {
+	public static function prepare_import( $list = 'blocklist' ) {
 		global $wpdb;
 
-		if ( ! TFWP_Install::table_exists( 'blocklist' ) ) {
+		if ( ! TFWP_Install::table_exists( $list ) ) {
 			TFWP_Install::create_tables();
 		}
 
-		$live   = TFWP_Install::table( 'blocklist' );
-		$import = TFWP_Install::table( 'blocklist_import' );
+		$live   = TFWP_Install::table( $list );
+		$import = TFWP_Install::table( $list . '_import' );
 
 		$wpdb->query( "DROP TABLE IF EXISTS {$import}" ); // phpcs:ignore WordPress.DB
 
@@ -214,14 +267,14 @@ class TFWP_Store {
 	 *                   failed batch used to count as zero rows, and the import
 	 *                   carried on and swapped in a list with a hole in it.
 	 */
-	public static function insert_import_batch( array $rows ) {
+	public static function insert_import_batch( array $rows, $list = 'blocklist' ) {
 		global $wpdb;
 
 		if ( empty( $rows ) ) {
 			return 0;
 		}
 
-		$import = TFWP_Install::table( 'blocklist_import' );
+		$import = TFWP_Install::table( $list . '_import' );
 
 		$values = array();
 		$args   = array();
@@ -353,11 +406,11 @@ class TFWP_Store {
 	 *
 	 * @return bool
 	 */
-	public static function swap_import() {
+	public static function swap_import( $list = 'blocklist' ) {
 		global $wpdb;
 
-		$live   = TFWP_Install::table( 'blocklist' );
-		$import = TFWP_Install::table( 'blocklist_import' );
+		$live   = TFWP_Install::table( $list );
+		$import = TFWP_Install::table( $list . '_import' );
 		$old    = $live . '_old';
 
 		$wpdb->query( "DROP TABLE IF EXISTS {$old}" ); // phpcs:ignore WordPress.DB
@@ -370,7 +423,161 @@ class TFWP_Store {
 		$wpdb->query( "DROP TABLE IF EXISTS {$old}" ); // phpcs:ignore WordPress.DB
 
 		self::flush_count();
-		self::$blocked = array();
+		self::forget_lookups();
+
+		return true;
+	}
+
+	/* ---------------------------------------------------- update in place */
+
+	/** More changes than this and replacing the table is the cheaper write. */
+	const MAX_CHANGES = 50000;
+
+	/**
+	 * Whether the live list can be changed where it is: it holds a merged list
+	 * and its engine has transactions, so that a request never sees a list that
+	 * is half changed.
+	 */
+	public static function can_update_in_place( $list = 'blocklist' ) {
+		global $wpdb;
+
+		if ( ( 'blocklist' === $list && ! get_option( self::MERGED_OPTION ) ) || 0 === self::table_count( $list ) ) {
+			return false;
+		}
+		$live   = TFWP_Install::table( $list );
+		$status = $wpdb->get_row( $wpdb->prepare( 'SHOW TABLE STATUS LIKE %s', $wpdb->esc_like( $live ) ), ARRAY_A ); // phpcs:ignore WordPress.DB.DirectDatabaseQuery
+
+		return is_array( $status ) && 0 === strcasecmp( (string) ( $status['Engine'] ?? '' ), 'InnoDB' );
+	}
+
+	/**
+	 * Bring the live table to the new list by deleting and inserting only the
+	 * ranges that differ, in one transaction.
+	 *
+	 * @param TFWP_Ranges   $ranges    The new list.
+	 * @param callable|null $keepalive Called after each page read; returning
+	 *                                 false abandons the update.
+	 * @return array|false {rows:int, added:int, removed:int}, or false when
+	 *                     nothing was committed and the table should be
+	 *                     replaced instead.
+	 */
+	public static function update_in_place( TFWP_Ranges $ranges, $keepalive = null, $list = 'blocklist' ) {
+		global $wpdb;
+
+		$live  = TFWP_Install::table( $list );
+		$limit = min( self::MAX_CHANGES, max( 1000, (int) ( self::table_count( $list ) / 2 ) ) );
+		$new   = $ranges->merged();
+		$add   = array();
+		$drop  = array();
+		$rows  = 0;
+
+		$cursor = null;
+		$page   = array();
+		$at     = 0;
+		$more   = true;
+		$old    = null;
+		while ( true ) {
+			if ( null === $old ) {
+				if ( $at >= count( $page ) && $more ) {
+					if ( null !== $keepalive && null !== $cursor && false === call_user_func( $keepalive ) ) {
+						return false;
+					}
+					if ( null === $cursor ) {
+						$sql = $wpdb->prepare( "SELECT id, HEX(ip_start) AS s, HEX(ip_end) AS e FROM {$live} ORDER BY ip_start, ip_end, id LIMIT %d", self::MERGE_PAGE ); // phpcs:ignore WordPress.DB.PreparedSQL
+					} else {
+						$sql = $wpdb->prepare(
+							"SELECT id, HEX(ip_start) AS s, HEX(ip_end) AS e FROM {$live} WHERE ip_start >= UNHEX(%s) AND (ip_start > UNHEX(%s) OR ip_end > UNHEX(%s) OR (ip_end = UNHEX(%s) AND id > %d)) ORDER BY ip_start, ip_end, id LIMIT %d", // phpcs:ignore WordPress.DB.PreparedSQL
+							$cursor[0],
+							$cursor[0],
+							$cursor[1],
+							$cursor[1],
+							$cursor[2],
+							self::MERGE_PAGE
+						);
+					}
+					$page = $wpdb->get_results( $sql, ARRAY_A ); // phpcs:ignore WordPress.DB
+					if ( ! is_array( $page ) || ! empty( $wpdb->last_error ) ) {
+						return false;
+					}
+					$at   = 0;
+					$more = self::MERGE_PAGE === count( $page );
+				}
+				if ( $at < count( $page ) ) {
+					$row    = $page[ $at++ ];
+					$cursor = array( $row['s'], $row['e'], (int) $row['id'] );
+					$old    = array( strtolower( $row['s'] . $row['e'] ), (int) $row['id'] );
+				}
+			}
+
+			$range = $new->valid() ? implode( '', $new->current() ) : null;
+			if ( null === $old && null === $range ) {
+				break;
+			}
+			$order = null === $old ? 1 : ( null === $range ? -1 : strcmp( $old[0], $range ) );
+			if ( $order < 0 ) {
+				$drop[] = $old[1];
+				$old    = null;
+			} else {
+				if ( $order > 0 ) {
+					$add[] = $range;
+				} else {
+					$old = null;
+				}
+				++$rows;
+				$new->next();
+			}
+			if ( count( $add ) + count( $drop ) > $limit ) {
+				return false;
+			}
+		}
+
+		$done = array(
+			'rows'    => $rows,
+			'added'   => count( $add ),
+			'removed' => count( $drop ),
+		);
+		if ( ! $add && ! $drop ) {
+			return $done;
+		}
+		if ( ! self::write_difference( $live, $add, $drop ) ) {
+			return false;
+		}
+
+		self::flush_count();
+		self::forget_lookups();
+
+		return $done;
+	}
+
+	private static function write_difference( $live, array $add, array $drop ) {
+		global $wpdb;
+
+		// phpcs:disable WordPress.DB
+		$connection = $wpdb->get_var( 'SELECT CONNECTION_ID()' );
+		if ( false === $wpdb->query( 'START TRANSACTION' ) ) {
+			return false;
+		}
+		$good = true;
+		foreach ( array_chunk( $drop, 1000 ) as $ids ) {
+			$marks = implode( ',', array_fill( 0, count( $ids ), '%d' ) );
+			$good  = $good && count( $ids ) === $wpdb->query( $wpdb->prepare( "DELETE FROM {$live} WHERE id IN ({$marks})", $ids ) );
+		}
+		foreach ( array_chunk( $add, 500 ) as $chunk ) {
+			$values = array();
+			$args   = array();
+			foreach ( $chunk as $range ) {
+				$values[] = '(UNHEX(%s),UNHEX(%s))';
+				$args[]   = substr( $range, 0, 32 );
+				$args[]   = substr( $range, 32, 32 );
+			}
+			$good = $good && count( $chunk ) === $wpdb->query( $wpdb->prepare( "INSERT INTO {$live} (ip_start, ip_end) VALUES " . implode( ',', $values ), $args ) );
+		}
+		// WordPress reconnects by itself, which silently ends a transaction.
+		if ( ! $good || $connection !== $wpdb->get_var( 'SELECT CONNECTION_ID()' ) || false === $wpdb->query( 'COMMIT' ) ) {
+			$wpdb->query( 'ROLLBACK' );
+			return false;
+		}
+		// phpcs:enable WordPress.DB
 
 		return true;
 	}
@@ -378,10 +585,10 @@ class TFWP_Store {
 	/**
 	 * Throw away a staged import that will not be used.
 	 */
-	public static function discard_import() {
+	public static function discard_import( $list = 'blocklist' ) {
 		global $wpdb;
 
-		$import = TFWP_Install::table( 'blocklist_import' );
+		$import = TFWP_Install::table( $list . '_import' );
 
 		$wpdb->query( "DROP TABLE IF EXISTS {$import}" ); // phpcs:ignore WordPress.DB
 	}

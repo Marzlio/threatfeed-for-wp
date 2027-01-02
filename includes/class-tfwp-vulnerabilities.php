@@ -9,11 +9,13 @@
  * version installed, and says so where the owner will see it.
  *
  * What is sent is the WordPress version, the folder name and version of each
- * installed plugin and theme, and the site's hostname. No content, users,
+ * installed plugin and theme, and the site's hostname. For those with an
+ * update waiting, also the display name and the version offered. No content, users,
  * settings or keys. Commercial and private plugins and themes are sent too:
  * only one whose header says it updates from somewhere other than
  * wordpress.org, or one named in the exclusion list under Settings, is left
- * out.
+ * out. With "only approved" on, only software hosted on wordpress.org or
+ * approved by the owner is sent.
  *
  * It can be switched off under Settings. It never blocks or changes anything.
  */
@@ -31,6 +33,9 @@ class TFWP_Vulnerabilities {
 	const UNSUPPORTED_KEY = 'tfwp_vuln_unsupported';
 
 	const MAX_ITEMS = 400;
+
+	/** Most waiting updates listed in one check. */
+	const MAX_PENDING = 200;
 
 	public static function boot() {
 		add_action( self::HOOK, array( __CLASS__, 'check' ) );
@@ -81,18 +86,63 @@ class TFWP_Vulnerabilities {
 	 * @return array
 	 */
 	public static function inventory() {
+		$collected = self::collect();
+		return $collected['inventory'];
+	}
+
+	/**
+	 * Installed names held back because nobody has approved them. Stays local.
+	 *
+	 * @return string[]
+	 */
+	public static function unapproved() {
+		$collected = self::collect();
+		return $collected['unapproved'];
+	}
+
+	/**
+	 * Items not checked that the owner did not choose to leave out. Counted for
+	 * the screen only; never sent.
+	 *
+	 * @return array{over_limit:int,bad_name:int,no_version:int}
+	 */
+	public static function dropped() {
+		$collected = self::collect();
+		return $collected['dropped'];
+	}
+
+	/**
+	 * The inventory, and what was left out of it for reasons worth showing.
+	 *
+	 * @return array {inventory:array, unapproved:string[], dropped:array<string,int>}
+	 */
+	private static function collect() {
 		global $wp_version;
 
 		if ( ! function_exists( 'get_plugins' ) ) {
 			require_once ABSPATH . 'wp-admin/includes/plugin.php';
 		}
 
-		$excluded = self::excluded();
+		$excluded   = self::excluded();
+		$unapproved = array();
+		$dropped    = array(
+			'over_limit' => 0,
+			'bad_name'   => 0,
+			'no_version' => 0,
+		);
 
 		$plugins = array();
 		foreach ( get_plugins() as $file => $data ) {
 			$slug = self::plugin_slug( $file );
-			if ( '' === $slug || empty( $data['Version'] ) || self::updates_elsewhere( $data ) || in_array( $slug, $excluded, true ) ) {
+			if ( self::updates_elsewhere( $data ) || in_array( $slug, $excluded, true ) ) {
+				continue;
+			}
+			if ( '' === $slug || empty( $data['Version'] ) ) {
+				++$dropped[ '' === $slug ? 'bad_name' : 'no_version' ];
+				continue;
+			}
+			if ( ! self::may_send( 'plugins', $file, $slug, (string) ( $data['UpdateURI'] ?? '' ) ) ) {
+				$unapproved[] = $slug;
 				continue;
 			}
 			$plugins[ $slug ] = array(
@@ -102,14 +152,19 @@ class TFWP_Vulnerabilities {
 		}
 
 		$themes = array();
-		foreach ( wp_get_themes() as $slug => $theme ) {
-			$slug    = strtolower( (string) $slug );
-			$version = (string) $theme->get( 'Version' );
-			if ( ! self::is_slug( $slug ) || '' === $version || in_array( $slug, $excluded, true ) ) {
+		foreach ( wp_get_themes() as $stylesheet => $theme ) {
+			$slug       = strtolower( (string) $stylesheet );
+			$version    = (string) $theme->get( 'Version' );
+			$update_uri = (string) $theme->get( 'UpdateURI' );
+			if ( ( '' !== $update_uri && false === strpos( $update_uri, 'wordpress.org' ) ) || in_array( $slug, $excluded, true ) ) {
 				continue;
 			}
-			$update_uri = (string) $theme->get( 'UpdateURI' );
-			if ( '' !== $update_uri && false === strpos( $update_uri, 'wordpress.org' ) ) {
+			if ( ! self::is_slug( $slug ) || '' === $version ) {
+				++$dropped[ self::is_slug( $slug ) ? 'no_version' : 'bad_name' ];
+				continue;
+			}
+			if ( ! self::may_send( 'themes', $stylesheet, $slug, $update_uri ) ) {
+				$unapproved[] = $slug;
 				continue;
 			}
 			$themes[ $slug ] = array(
@@ -118,10 +173,141 @@ class TFWP_Vulnerabilities {
 			);
 		}
 
+		$dropped['over_limit'] = max( 0, count( $plugins ) - ( self::MAX_ITEMS - 100 ) ) + max( 0, count( $themes ) - 100 );
+
 		return array(
-			'core'    => isset( $wp_version ) ? (string) $wp_version : '',
-			'plugins' => array_slice( array_values( $plugins ), 0, self::MAX_ITEMS - 100 ),
-			'themes'  => array_slice( array_values( $themes ), 0, 100 ),
+			'dropped'    => $dropped,
+			'inventory'  => array(
+				'core'    => isset( $wp_version ) ? (string) $wp_version : '',
+				'plugins' => array_slice( array_values( $plugins ), 0, self::MAX_ITEMS - 100 ),
+				'themes'  => array_slice( array_values( $themes ), 0, 100 ),
+			),
+			'unapproved' => array_values( array_unique( $unapproved ) ),
+		);
+	}
+
+	/**
+	 * With approval on, may this plugin or theme be named to the server?
+	 *
+	 * Yes when the owner approved it, when its header points at wordpress.org,
+	 * or when WordPress's stored update check says wordpress.org hosts it. That
+	 * last record is missing until WordPress has checked for updates, and then
+	 * the answer is no. Nothing is fetched here.
+	 *
+	 * @param string $kind       plugins or themes.
+	 * @param string $key        Plugin file or theme directory.
+	 * @param string $slug       Name it would be sent under.
+	 * @param string $update_uri The header's Update URI.
+	 * @return bool
+	 */
+	private static function may_send( $kind, $key, $slug, $update_uri ) {
+		if ( ! TFWP_Settings::get( 'vuln_approval', 0 ) || in_array( $slug, self::approved(), true ) ) {
+			return true;
+		}
+		$wporg = array( 'wordpress.org', 'w.org' );
+		if ( in_array( strtolower( (string) wp_parse_url( $update_uri, PHP_URL_HOST ) ), $wporg, true ) ) {
+			return true;
+		}
+
+		$record = get_site_transient( 'update_' . $kind );
+		foreach ( array( 'response', 'no_update' ) as $list ) {
+			if ( ! isset( $record->{$list}[ $key ] ) ) {
+				continue;
+			}
+			$row = (array) $record->{$list}[ $key ];
+			// Commercial updaters add their own rows here, so the row has to name wordpress.org.
+			if ( 'plugins' === $kind && 0 === strpos( (string) ( $row['id'] ?? '' ), 'w.org/plugins/' ) ) {
+				return true;
+			}
+			if ( 'themes' === $kind && 'wordpress.org' === wp_parse_url( (string) ( $row['url'] ?? '' ), PHP_URL_HOST ) ) {
+				return true;
+			}
+		}
+		return false;
+	}
+
+	/**
+	 * Folder names the owner approved for sending.
+	 *
+	 * @return string[]
+	 */
+	public static function approved() {
+		$list = TFWP_Settings::get( 'vuln_approved', array() );
+		return is_array( $list ) ? self::clean_slugs( implode( ' ', array_map( 'strval', $list ) ) ) : array();
+	}
+
+	/**
+	 * Which of the items in the check have an update waiting.
+	 *
+	 * Read from the answers WordPress already holds from its own update checks;
+	 * none is started here. Only items in the inventory are listed, so the
+	 * exclusion list and the "updates elsewhere" rule apply.
+	 *
+	 * @param array $inventory See inventory().
+	 * @return array[]|null {kind, slug, name, version, new_version}, or null
+	 *                      when WordPress holds no update data at all.
+	 */
+	public static function pending_items( array $inventory ) {
+		$core    = get_site_transient( 'update_core' );
+		$plugins = get_site_transient( 'update_plugins' );
+		$themes  = get_site_transient( 'update_themes' );
+		if ( ! is_object( $core ) && ! is_object( $plugins ) && ! is_object( $themes ) ) {
+			return null;
+		}
+
+		$out = array();
+
+		// WordPress lists the offer it prefers first.
+		foreach ( isset( $core->updates ) ? (array) $core->updates : array() as $offer ) {
+			if ( isset( $offer->response, $offer->current ) && 'upgrade' === $offer->response ) {
+				self::add_pending( $out, 'core', 'wordpress', 'WordPress', $inventory['core'], $offer->current ); // phpcs:ignore WordPress.WP.CapitalPDangit.MisspelledInText -- the slug.
+				break;
+			}
+		}
+
+		$reported = array_flip( array_column( $inventory['plugins'], 'slug' ) );
+		$offers   = isset( $plugins->response ) ? (array) $plugins->response : array();
+		foreach ( get_plugins() as $file => $data ) {
+			$slug  = self::plugin_slug( $file );
+			$offer = isset( $offers[ $file ] ) ? (object) $offers[ $file ] : null;
+			if ( null === $offer || ! isset( $reported[ $slug ], $offer->new_version ) || self::updates_elsewhere( $data )
+				|| ! self::may_send( 'plugins', $file, $slug, (string) ( $data['UpdateURI'] ?? '' ) ) ) {
+				continue;
+			}
+			self::add_pending( $out, 'plugin', $slug, $data['Name'] ?? $slug, $data['Version'] ?? '', $offer->new_version );
+		}
+
+		$reported = array_flip( array_column( $inventory['themes'], 'slug' ) );
+		$offers   = isset( $themes->response ) ? (array) $themes->response : array();
+		foreach ( wp_get_themes() as $stylesheet => $theme ) {
+			$slug  = strtolower( (string) $stylesheet );
+			$offer = isset( $offers[ $stylesheet ] ) ? (array) $offers[ $stylesheet ] : array();
+			if ( ! isset( $reported[ $slug ], $offer['new_version'] )
+				|| ! self::may_send( 'themes', $stylesheet, $slug, (string) $theme->get( 'UpdateURI' ) ) ) {
+				continue;
+			}
+			self::add_pending( $out, 'theme', $slug, $theme->get( 'Name' ), $theme->get( 'Version' ), $offer['new_version'] );
+		}
+
+		return array_slice( $out, 0, self::MAX_PENDING );
+	}
+
+	/**
+	 * Add one row, unless the stored offer is not newer than what is installed.
+	 */
+	private static function add_pending( array &$out, $kind, $slug, $name, $version, $new_version ) {
+		$version     = substr( (string) $version, 0, 40 );
+		$new_version = substr( (string) $new_version, 0, 40 );
+		if ( '' === $version || ! version_compare( $new_version, $version, '>' ) ) {
+			return;
+		}
+		$name  = mb_substr( trim( wp_strip_all_tags( (string) $name ) ), 0, 100 );
+		$out[] = array(
+			'kind'        => $kind,
+			'slug'        => $slug,
+			'name'        => '' === $name ? $slug : $name,
+			'version'     => $version,
+			'new_version' => $new_version,
 		);
 	}
 
@@ -195,6 +381,12 @@ class TFWP_Vulnerabilities {
 
 		$inventory                = self::inventory();
 		$inventory['source_host'] = TFWP_API::source_host();
+
+		// Left out, not sent empty, when WordPress has nothing to say.
+		$pending_items = self::pending_items( $inventory );
+		if ( null !== $pending_items ) {
+			$inventory['pending_items'] = $pending_items;
+		}
 
 		$response = TFWP_API::vulnerabilities( $inventory );
 

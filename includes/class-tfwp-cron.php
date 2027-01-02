@@ -28,7 +28,7 @@ if ( ! defined( 'ABSPATH' ) ) {
 class TFWP_Cron {
 
 	/** The plugin's own events. Nothing else on the site is touched. */
-	const HOOKS = array( 'tfwp_sync', 'tfwp_report_flush', 'tfwp_heartbeat', 'tfwp_cleanup', 'tfwp_export_cron', 'tfwp_vuln_check', 'tfwp_weekly_summary' );
+	const HOOKS = array( 'tfwp_sync', 'tfwp_report_flush', 'tfwp_heartbeat', 'tfwp_blocks_flush', 'tfwp_cleanup', 'tfwp_export_cron', 'tfwp_vuln_check', 'tfwp_weekly_summary' );
 
 	/** An event this many seconds past due means nothing is running the schedule. */
 	const OVERDUE = 1200;
@@ -89,6 +89,20 @@ class TFWP_Cron {
 		}
 
 		return $due;
+	}
+
+	/**
+	 * The plugin's tasks that are late enough to mean nothing ran them.
+	 *
+	 * @return array<string,int> Hook => seconds past due, the oldest event each.
+	 */
+	public static function overdue() {
+		$late = array();
+		foreach ( self::due( self::OVERDUE ) as $event ) {
+			$hook          = $event['hook'];
+			$late[ $hook ] = max( $late[ $hook ] ?? 0, time() - $event['timestamp'] );
+		}
+		return $late;
 	}
 
 	/**
@@ -205,7 +219,7 @@ class TFWP_Cron {
 					do_action_ref_array( $event['hook'], $event['args'] ); // phpcs:ignore WordPress.NamingConventions.PrefixAllGlobals.DynamicHooknameFound -- runs this plugin's own scheduled hooks, taken from the cron array.
 				} catch ( Throwable $e ) {
 					// One task failing must not stop the others, or strand the lock.
-					TFWP_Failsafe::log( 'rescue_error', array( 'reason' => $event['hook'] . ': ' . substr( $e->getMessage(), 0, 200 ) ) );
+					TFWP_Failsafe::log( 'rescue_error', array( 'reason' => TFWP_Failsafe::attributed( $event['hook'] . ': ' . substr( $e->getMessage(), 0, 200 ), 'system' ) ) );
 				}
 				$ran[] = $event['hook'];
 			}

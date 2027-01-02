@@ -346,6 +346,14 @@ class TFWP_Diagnostics {
 			'Unparseable lines'  => (int) $sync['last_skipped'],
 			'Duration (seconds)' => round( (float) $sync['duration'], 2 ),
 		);
+		if ( class_exists( 'TFWP_Watch' ) ) {
+			$watch = TFWP_Watch::state();
+
+			$sections['Blocklist sync']['Watch list entries'] = TFWP_Watch::entries();
+			$sections['Blocklist sync']['Watch list status']  = TFWP_Watch::enabled() ? (string) $watch['last_status'] : 'off';
+			$sections['Blocklist sync']['Watch list synced']  = self::utc( (int) TFWP_Watch::synced_at() );
+			$sections['Blocklist sync']['Watch list error']   = (string) $watch['last_error'];
+		}
 
 		$sections['Last successful full import']        = $sync['import_metrics'] ?? array( 'Measurements' => 'pending next full import' );
 		$sections['Recent feed checks, UTC (up to 32)'] = array( 'table' => array_reverse( (array) ( $sync['sync_history'] ?? array() ) ) );

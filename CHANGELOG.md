@@ -5,6 +5,44 @@ those notes are what a site shows under "View details" before it updates. Keep
 the entries short and written for a site owner: what changes for them, and what
 stays off until they switch it on.
 
+## Unreleased
+
+## 0.3.5
+
+Protection settings stay as they are. Updates of this plugin are now checked before they are installed, less detail about requests is kept and sent, and the screens say more about what is running late or unchecked. New options are off until you switch them on, with one exception: visitors from countries your Threatfeed server excludes from blocking are now counted (never blocked), which you can untick under Settings.
+
+- 0.3.5, **seen from excluded countries, not blocked**: if your Threatfeed server excludes some countries from your blocklist, this site now still recognises listed visitors from them and counts their visits, without ever blocking them for being listed. The count appears beside the blocked figures. It needs a server that offers the watch list; with an older server nothing changes.
+- The counts for those visitors are sent to your server with the blocked-request counts, and hold the same things: the address, how many requests and when. Switching off attacker or blocked-request reporting stops this too.
+- New, **on by default**: Settings → **Watch excluded countries**. Untick it to stop downloading and counting.
+- The check-in has two more fields: how big the watch list is and when it was last confirmed. Update your Threatfeed server first, so that it keeps them all.
+- 0.3.4: the blocklist sync now writes only what changed. A list that is already in place has the differing ranges deleted and added in one transaction, so most syncs write a few rows instead of the whole table. A first import, or a change of more than half the list, still replaces it in one step.
+- The activity log no longer records request paths. An entry for a turned-away request says what kind it was, such as sign-in page or XML-RPC. Older entries keep their paths until pruned or cleared.
+- Reports still queued when you change the server address or API key are no longer sent to the new server. They are listed as held, where you can discard them.
+- Security: an update of this plugin is now installed only after it has been checked. It must be a release of the plugin's own repository on GitHub and match the published checksum. Before this, an update address pointing anywhere else was installed without any check. A refused update leaves the installed copy as it was, says why on the update screen and is recorded under Activity. Uploading a zip yourself works as before.
+- The optional must-use loader now skips a half-copied plugin instead of risking a fatal error. Copy `mu-plugin/tfwp-loader.php` again to get this; it is not updated with the plugin.
+- A site that changes how long unsent reports are kept (the `tfwp_report_max_age` filter) now has that honoured by every clean-up. The default stays 7 days.
+- An interrupted or unfinished daily clean-up is tried again about 15 minutes later, and "Last cleanup" only moves on when all of it has run.
+- The daily clean-up of blocked-address counts no longer stops at 20,000 rows, so the table cannot keep growing on a busy site.
+- Internal tidy-up: removed an unused jail constant. How long hits are kept is unchanged and still set under Settings.
+- The activity log names who acted on ban, unban, two-factor and failed scheduled-task entries ("system" when nobody did), and now records new backup codes.
+- New, off until you switch it on: **Close username listings** refuses signed-out visitors `?author=N` and the REST users listing, instead of only counting them.
+- New, off until you switch it on: **Turn off XML-RPC**. The Firewall and Login security tabs now say when XML-RPC is enabled.
+- New, off until you switch it on: the country rule can also cover comments and the common contact-form plugins while it applies to the login paths.
+- While the site enforces, the request that makes a jail ban an address is now refused too, not only the next one. Monitor mode still refuses nothing.
+- The Overview now names each scheduled task that is running late, and by how long.
+- The two-factor marker is green only when every administrator is enrolled; otherwise it shows how many are.
+- The vulnerabilities screen now says how many plugins and themes were not checked, and why. The count stays on your site.
+- New, off unless you tick it: Only send approved software. The vulnerability check then sends wordpress.org plugins and themes and the ones you approve; other private or commercial names stay on your site.
+- The heartbeat reports sync and report errors as short fixed codes instead of the error message. The message stays on your site.
+- Sightings of blocked requests now have their own fifteen-minute schedule, so switching the heartbeat off does not stop them. If your crontab runs the plugin's commands one by one, add `wp tfwp blocks --flush`.
+- If you change the server address or API key, sightings of blocked requests that were not sent yet are discarded instead of going to the new server. You can also discard them from Sync and reporting.
+- Settings has a new Sharing preset: Feed only, Local observation (detect and ban here, send no reports) or Full. Nothing changes until you apply one; new installations behave as before.
+- Bans, jail hits and report alert mails now say what kind of thing happened (a probe for configuration files, a refused write) without the requested path, route, user ID, method or full address. Entries already stored age out as before.
+- The heartbeat now also tells your Threatfeed server how protection is set on this site: the country rule and its countries, the crawler groups turned away, the request-rate limit, the login challenge, the release channel and whether the plugin auto-updates. Setting values only, with no keys, user names or visitor data. Nothing on the site changes.
+- The daily vulnerability check also lists which of the plugins and themes it already reports, and WordPress itself, have an update waiting, with their display names and both version numbers. It uses what WordPress already knows and starts no update check of its own. Plugins and themes left out of the check stay left out, and switching the check off stops this too.
+- The heartbeat waits longer before giving up (10 seconds, 8 to connect) and tries IPv4 first. If that cannot connect, the retry may use IPv6.
+- The diagnostics file says more about each heartbeat attempt: the error number, how long it took and how much was sent. A failed check-in is described by its error number or HTTP status only.
+
 ## 0.3.2
 
 Protection settings stay as they are. Four things behave differently:

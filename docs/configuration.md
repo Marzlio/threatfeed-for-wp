@@ -78,6 +78,25 @@ changing from their defaults:
 Everything else is best left as it is until the activity log gives you a reason
 to change it.
 
+### Sharing preset
+
+Above the form, **Sharing preset** changes several settings in one step. Nothing
+applies a preset on its own: installing or updating leaves your settings as they
+are, and a new installation behaves like **Full**.
+
+| Preset | Detectors | Live lookups, attacker reports, sightings, software check |
+|---|---|---|
+| Feed only | Off | Off |
+| Local observation | On (the request-rate limit stays as you set it) | Off |
+| Full | On (the request-rate limit stays as you set it) | On |
+
+The heartbeat is sent in all three. Mode, country rule, allowlist, jail
+thresholds, health reports and daily totals are not touched. Without live
+lookups a country rule that uses the Threatfeed server learns no countries.
+Applying a preset that does not send also drops the sightings not yet sent.
+Reports already queued stay on this site and expire after a week unless you
+switch reporting back on first.
+
 ### Enforcement
 
 | Setting | Default | Recommended | What it does |
@@ -101,14 +120,17 @@ scheduled event.
 | Cache a clean verdict for | 7200 | 7200 (2 hours) | How many seconds a "this address is not listed" answer is remembered. Longer means an address listed after it was checked is missed for longer. Shorter means more requests to the server. |
 | Report attackers upstream | On | On | Sends the addresses the jails ban on this site to the Threatfeed server, batched every few minutes. This is what makes a detection here protect your other sites. Switched off, this site is still protected but contributes nothing. |
 | Report blocked requests | On | On | Every fifteen minutes, tells the server which listed addresses this site turned away and how many times. Addresses and counts only. It shows the server which listed addresses are still active. Needs "Report attackers upstream" to be on. |
+| Watch excluded countries | On | On | Downloads the listed addresses your Threatfeed server leaves out of the blocklist because of their country, and counts their visits. They are never blocked for being listed. You see who from those countries still visits, without turning anyone away. |
 
 ### Summary email and history
 
 | Setting | Default | Recommended | What it does |
 |---|---|---|---|
 | Weekly summary email | Off | On | One email a week: how many requests were blocked, from how many addresses, and anything that needs attention. Switch it on for any site you do not open the Overview of every week. It is how a stalled sync gets noticed. |
-| Check for known vulnerabilities | On | On | Once a day, asks the server whether the installed WordPress version, plugins or themes have a published vulnerability. Sends the hostname and the name and version of each plugin and theme, commercial ones included. An outdated plugin is the usual way a WordPress site is broken into. |
+| Check for known vulnerabilities | On | On | Once a day, asks the server whether the installed WordPress version, plugins or themes have a published vulnerability. Sends the hostname and the name and version of each plugin and theme, commercial ones included, and for those with an update waiting the display name and new version. An outdated plugin is the usual way a WordPress site is broken into. |
 | Leave out of the check | None | Only ones whose names must stay here | Folder names of plugins and themes that are neither sent to the server nor checked, one per line. A vulnerability in a plugin on this list is never reported to you. |
+| Only send approved software | Off | On if the names of private software should stay here | Limits the vulnerability check to WordPress, plugins and themes hosted on wordpress.org and those you approve by folder name. What is not approved is not sent, and no vulnerability in it is reported to you. |
+| Approved for the check | None | Only what you want checked | Folder names sent even though they are not on wordpress.org, one per line. Used only with the setting above. |
 | Email me about new vulnerabilities | Off | On | Sends one email when something installed is found to have a known vulnerability. Otherwise a finding waits until somebody opens the Overview. |
 | Send emails to | Site administrator address | A mailbox somebody reads | Who receives the weekly summary and the vulnerability email. Addresses separated by commas. Left empty, the emails go to the site administrator address, which on many sites nobody reads. |
 | Activity log size | 5000 | 5000 | How many rows the activity log keeps before the oldest are removed. Daily totals are kept for over a year whatever this is. Raise it, to 20000 for example, if the log on a busy site covers less than a day. |
@@ -133,6 +155,8 @@ Checked before everything else, including on `wp-login.php`. Addresses in
 | One message for a wrong login | On | On | Says "The username or password is incorrect" whichever of the two was wrong. WordPress otherwise confirms which usernames exist, which is half of what an attacker needs. |
 | Warn before a lockout | On | On | After a failed login, says how many attempts are left, and tells a locked-out visitor how long to wait. It saves real users from locking themselves out and from asking you why they cannot sign in. |
 | Challenge on the login form | Off | On, once the keys are set | Adds Cloudflare Turnstile to the login, registration and lost-password forms. Needs the two Turnstile keys in wp-config.php. It stops automated login attempts that come from thousands of addresses, which no per-address limit can catch. If Cloudflare cannot be reached, the form still works. |
+| Turn off XML-RPC | Off | On, if nothing uses XML-RPC | Refuses every XML-RPC method that needs a login, using the WordPress xmlrpc_enabled filter. Jetpack, the WordPress mobile apps and some publishing tools then stop working; pingbacks are still answered. Switch it on if nothing you use connects over XML-RPC: it closes a second way to guess passwords. Check Jetpack and your publishing tools first. |
+| Close username listings | Off | On, if visitors need no author list | Answers a signed-out request for ?author=N with "not found" and refuses signed-out visitors the REST users listing. Switch it on if the site does not list its authors to visitors. A theme or block that reads the users listing stops showing them, and with plain permalinks the author pages stop working for signed-out visitors. |
 
 Two-factor codes have no switch here: each user turns them on in their own
 profile. The challenge does nothing until `TFWP_TURNSTILE_SITE_KEY` and
@@ -148,6 +172,7 @@ profile. The challenge does nothing until `TFWP_TURNSTILE_SITE_KEY` and
 | Country not known | Off | Off | Turns away a visitor whose country is not known. Only applies while the allow list is in use, and needs Cloudflare or your web server as the source, with your proxy listed if the country comes in a header. Switched on, nobody gets in without a stated country, which is the strictest rule. It also means that if the country stops arriving, every visitor is refused until you fix it or use the kill switch. |
 | Where the country comes from | Threatfeed server | Cloudflare if the site is behind it | What tells the plugin which country a visitor is in: the Threatfeed server, Cloudflare, or a GeoIP module on your web server. Choose Cloudflare or your web server only when it reads "Seen on this request". A header is only believed from a proxy listed in TFWP_TRUSTED_PROXIES. Otherwise keep Threatfeed server, which needs no setup. |
 | Applies to | Logins, XML-RPC and REST writes only | Logins, XML-RPC and REST writes only | Whether the country rule covers only logins, XML-RPC and REST writes, or every request to the site. That stops login attacks and still lets people in those countries read the site. Every request also turns away readers and customers there, and needs Cloudflare or your web server as the source. |
+| Comments and contact forms | Off | Off | While Applies to is the login paths, also applies the country rule to comment and trackback posts and to the submissions of common contact-form plugins. Switch it on when spam or abuse through forms comes from countries you already turn away. With the Threatfeed server as the source it asks the server about each address that posts, which also blocks a listed one. |
 
 The **Block list** and the **Allow list** are kept separately, and **List in
 use** decides which one the rule uses. Switching between them changes nothing

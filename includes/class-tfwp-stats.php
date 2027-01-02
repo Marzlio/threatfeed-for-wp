@@ -8,7 +8,8 @@
  * turned away before any jail can see it, so the busiest attackers were exactly
  * the ones a site never reported.
  *
- * Two small tables fix both:
+ * Two small tables fix both (and a third, watch_ips, counts requests from
+ * watched addresses: let through, never part of any blocked figure):
  *
  *   block_days  one row per day, source and outcome. Never more than a few
  *               rows a day, so a year of history costs nothing.
@@ -42,14 +43,29 @@ class TFWP_Stats {
 	/** Days an address is kept after it was last turned away. */
 	const IPS_KEPT = 30;
 
+	/** Addresses removed per DELETE, so no single statement holds a long lock. */
+	const PRUNE_BATCH = 5000;
+
+	/** Seconds one run spends pruning addresses before leaving the rest. */
+	const PRUNE_SECONDS = 10;
+
 	/** Addresses per upstream batch. The endpoint refuses more. */
 	const MAX_BATCH = 500;
 
 	/** Batches sent per run, so a backlog clears without one run taking minutes. */
 	const MAX_BATCHES = 4;
 
+	/** Its own event, so stopping the heartbeat does not silently stop this. */
+	const HOOK = 'tfwp_blocks_flush';
+
 	const STATE_OPTION   = 'tfwp_blocks_state';
 	const PENDING_OPTION = 'tfwp_blocks_pending_batch';
+
+	/** The same for the batch of watched requests in flight. */
+	const WATCH_PENDING_OPTION = 'tfwp_watch_pending_batch';
+
+	/** Which server and key the unsent counts were collected for. */
+	const DESTINATION_OPTION = 'tfwp_blocks_destination';
 
 	/** Set when the server has no blocks endpoint, so it is not asked again for a day. */
 	const UNSUPPORTED_KEY = 'tfwp_blocks_unsupported';
@@ -65,10 +81,14 @@ class TFWP_Stats {
 		}
 		self::$booted = true;
 
-		// After the heartbeat on the same fifteen-minute event: one cron entry
-		// fewer to keep alive, and sightings are not urgent.
-		add_action( 'tfwp_heartbeat', array( __CLASS__, 'flush' ), 20 );
+		add_action( self::HOOK, array( __CLASS__, 'flush' ), 10, 0 );
 		add_action( 'tfwp_cleanup', array( __CLASS__, 'prune' ) );
+
+		// A site updated in place has no such event until it is added here.
+		// flush() itself checks the switches, the connection and the kill switch.
+		if ( ! wp_installing() && ! wp_next_scheduled( self::HOOK ) ) {
+			wp_schedule_event( time() + 420, 'tfwp_15min', self::HOOK );
+		}
 	}
 
 	/* ---------------------------------------------------------------- record */
@@ -113,6 +133,10 @@ class TFWP_Stats {
 				$actor   = TFWP_IP::actor( $ip );
 				$now     = time();
 				$pending = ( in_array( $source, self::FEED_SOURCES, true ) && self::reporting_enabled() ) ? 1 : 0;
+				if ( $pending ) {
+					// Before this hit is counted, so it is not dropped with the old ones.
+					$pending = self::bind_destination() ? 1 : 0;
+				}
 
 				// phpcs:disable WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- table name from $wpdb->prefix; identifiers cannot be placeholders before WordPress 6.2.
 				// phpcs:ignore WordPress.DB.DirectDatabaseQuery
@@ -141,6 +165,78 @@ class TFWP_Stats {
 			// or breaks the page.
 			return;
 		}
+	}
+
+	/**
+	 * Count one request from a watched address that was let through: one row per
+	 * address and day.
+	 *
+	 * @param string $ip
+	 */
+	public static function record_watch( $ip ) {
+		global $wpdb;
+
+		try {
+			$table = TFWP_Install::table( 'watch_ips' );
+			if ( '' === $table || ! TFWP_IP::is_valid( $ip ) || ! TFWP_IP::is_public( $ip ) ) {
+				return;
+			}
+
+			$suppress = $wpdb->suppress_errors( true );
+			$now      = time();
+			$pending  = ( self::reporting_enabled() && self::bind_destination() ) ? 1 : 0;
+
+			// phpcs:disable WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- table name from $wpdb->prefix; identifiers cannot be placeholders before WordPress 6.2.
+			// phpcs:ignore WordPress.DB.DirectDatabaseQuery
+			$wpdb->query(
+				$wpdb->prepare(
+					"INSERT INTO {$table} (ip_text, day, hits, pending_hits, sending_hits, first_seen, last_seen)
+					 VALUES (%s, %d, 1, %d, 0, %d, %d)
+					 ON DUPLICATE KEY UPDATE
+					   hits = hits + 1,
+					   pending_hits = pending_hits + VALUES(pending_hits),
+					   last_seen = VALUES(last_seen)", // phpcs:ignore WordPress.DB.PreparedSQL
+					substr( (string) TFWP_IP::actor( $ip ), 0, 45 ),
+					self::today( $now ),
+					$pending,
+					$now,
+					$now
+				)
+			);
+			// phpcs:enable WordPress.DB.PreparedSQL.InterpolatedNotPrepared
+
+			$wpdb->suppress_errors( $suppress );
+		} catch ( Throwable $e ) {
+			// Counting must never break the page.
+			return;
+		}
+	}
+
+	/**
+	 * Watched requests over the last $days days, today included.
+	 *
+	 * @param int $days
+	 * @return array {hits:int, addresses:int}
+	 */
+	public static function watch_totals( $days = 1 ) {
+		global $wpdb;
+
+		$table    = TFWP_Install::table( 'watch_ips' );
+		$suppress = $wpdb->suppress_errors( true );
+		// phpcs:ignore WordPress.DB.DirectDatabaseQuery
+		$row = $wpdb->get_row(
+			$wpdb->prepare(
+				"SELECT COALESCE(SUM(hits), 0) AS hits, COUNT(DISTINCT ip_text) AS addresses FROM {$table} WHERE day >= %d", // phpcs:ignore WordPress.DB.PreparedSQL
+				self::day_ago( max( 1, (int) $days ) - 1 )
+			),
+			ARRAY_A
+		);
+		$wpdb->suppress_errors( $suppress );
+
+		return array(
+			'hits'      => (int) ( $row['hits'] ?? 0 ),
+			'addresses' => (int) ( $row['addresses'] ?? 0 ),
+		);
 	}
 
 	/**
@@ -364,10 +460,11 @@ class TFWP_Stats {
 
 		$suppress = $wpdb->suppress_errors( true );
 		// phpcs:ignore WordPress.DB.DirectDatabaseQuery, WordPress.DB.PreparedSQL
-		$count = $wpdb->get_var( "SELECT COALESCE(SUM(pending_hits + sending_hits), 0) FROM {$table} WHERE pending_hits > 0 OR sending_hits > 0" );
+		$count   = $wpdb->get_var( "SELECT COALESCE(SUM(pending_hits + sending_hits), 0) FROM {$table} WHERE pending_hits > 0 OR sending_hits > 0" );
+		$watched = $wpdb->get_var( 'SELECT COALESCE(SUM(pending_hits + sending_hits), 0) FROM ' . TFWP_Install::table( 'watch_ips' ) . ' WHERE pending_hits > 0 OR sending_hits > 0' ); // phpcs:ignore WordPress.DB
 		$wpdb->suppress_errors( $suppress );
 
-		return (int) $count;
+		return (int) $count + (int) $watched;
 	}
 
 	/* ---------------------------------------------------------------- flush */
@@ -389,6 +486,47 @@ class TFWP_Stats {
 	}
 
 	/**
+	 * Keep unsent counts with the server they were collected for.
+	 *
+	 * When the server address or key has changed, what was waiting is dropped
+	 * rather than sent to the new one. The totals shown on this site stay.
+	 * Autoloaded, so the check costs the request path no query.
+	 *
+	 * @return bool False when old counts could not be cleared: send and count nothing.
+	 */
+	public static function bind_destination() {
+		// AUTH_SALT rather than wp_salt(): the must-use path runs before it exists.
+		$now = hash_hmac( 'sha256', TFWP_Settings::api_url() . "\n" . TFWP_Settings::api_key(), ( defined( 'AUTH_SALT' ) ? AUTH_SALT : '' ) . 'tfwp-sightings' );
+		$was = (string) get_option( self::DESTINATION_OPTION, '' );
+		if ( $was === $now ) {
+			return true;
+		}
+
+		// With nothing recorded, this is the first run: existing counts belong
+		// to the connection in use.
+		if ( '' !== $was ) {
+			$dropped = self::pending_hits();
+			if ( ! self::forget_pending() ) {
+				return false;
+			}
+			// The old server's "no such endpoint" says nothing about this one.
+			delete_transient( self::UNSUPPORTED_KEY );
+			if ( $dropped > 0 ) {
+				TFWP_Failsafe::log(
+					'sightings_discarded',
+					array(
+						'reason' => sprintf( 'The server connection changed, so %d counted request(s) not yet sent were discarded.', $dropped ),
+						'uri'    => '',
+					)
+				);
+			}
+		}
+		update_option( self::DESTINATION_OPTION, $now, true );
+
+		return true;
+	}
+
+	/**
 	 * Send what has been counted since the last run.
 	 *
 	 * @return array {sent:int, hits:int, error:string}
@@ -402,6 +540,10 @@ class TFWP_Stats {
 
 		if ( ! self::reporting_enabled() ) {
 			$result['error'] = 'Reporting blocked requests is switched off.';
+			return $result;
+		}
+		if ( ! self::bind_destination() ) {
+			$result['error'] = 'Counts for a previous server could not be cleared, so nothing was sent.';
 			return $result;
 		}
 		if ( get_transient( self::UNSUPPORTED_KEY ) ) {
@@ -419,16 +561,21 @@ class TFWP_Stats {
 		}
 
 		try {
-			for ( $i = 0; $i < self::MAX_BATCHES; $i++ ) {
-				$batch           = self::flush_one();
-				$result['sent'] += $batch['sent'];
-				$result['hits'] += $batch['hits'];
-				if ( '' !== $batch['error'] ) {
+			// Watched requests travel in batches of their own, so a refusal of one
+			// kind never loses the other.
+			$kinds = array( false );
+			if ( class_exists( 'TFWP_Watch' ) && TFWP_Watch::enabled() ) {
+				$kinds[] = true;
+			}
+			foreach ( $kinds as $watch ) {
+				for ( $i = 0; $i < self::MAX_BATCHES && '' === $result['error']; $i++ ) {
+					$batch           = self::flush_one( $watch );
+					$result['sent'] += $batch['sent'];
+					$result['hits'] += $batch['hits'];
 					$result['error'] = $batch['error'];
-					break;
-				}
-				if ( $batch['sent'] < self::MAX_BATCH ) {
-					break;
+					if ( $batch['sent'] < self::MAX_BATCH ) {
+						break;
+					}
 				}
 			}
 		} finally {
@@ -459,9 +606,10 @@ class TFWP_Stats {
 	 * is sent again with the same id and the same numbers, which the server
 	 * recognises, so a timeout neither loses a count nor doubles it.
 	 *
+	 * @param bool $watch Send watched requests rather than blocked ones.
 	 * @return array {sent:int, hits:int, error:string}
 	 */
-	private static function flush_one() {
+	private static function flush_one( $watch = false ) {
 		global $wpdb;
 
 		$out = array(
@@ -470,12 +618,15 @@ class TFWP_Stats {
 			'error' => '',
 		);
 
-		$table = TFWP_Install::table( 'block_ips' );
-		if ( '' === $table || ! TFWP_Install::table_exists( 'block_ips' ) ) {
+		$name   = $watch ? 'watch_ips' : 'block_ips';
+		$option = $watch ? self::WATCH_PENDING_OPTION : self::PENDING_OPTION;
+		$source = $watch ? "'watch' AS source" : 'source';
+		$table  = TFWP_Install::table( $name );
+		if ( '' === $table || ! TFWP_Install::table_exists( $name ) ) {
 			return $out;
 		}
 
-		$batch_id = self::pending_batch_id();
+		$batch_id = self::pending_batch_id( $option, $table );
 		if ( '' === $batch_id ) {
 			// phpcs:disable WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- table name from $wpdb->prefix; identifiers cannot be placeholders before WordPress 6.2.
 			// phpcs:ignore WordPress.DB.DirectDatabaseQuery
@@ -492,7 +643,7 @@ class TFWP_Stats {
 			}
 			$batch_id = self::new_batch_id();
 			update_option(
-				self::PENDING_OPTION,
+				$option,
 				array(
 					'id'      => $batch_id,
 					'created' => time(),
@@ -505,7 +656,7 @@ class TFWP_Stats {
 		// phpcs:ignore WordPress.DB.DirectDatabaseQuery
 		$rows = $wpdb->get_results(
 			$wpdb->prepare(
-				"SELECT id, ip_text, source, sending_hits, first_seen, last_seen FROM {$table}
+				"SELECT id, ip_text, {$source}, sending_hits, first_seen, last_seen FROM {$table}
 				 WHERE sending_hits > 0 ORDER BY id ASC LIMIT %d", // phpcs:ignore WordPress.DB.PreparedSQL
 				self::MAX_BATCH
 			),
@@ -514,7 +665,7 @@ class TFWP_Stats {
 		// phpcs:enable WordPress.DB.PreparedSQL.InterpolatedNotPrepared
 
 		if ( empty( $rows ) ) {
-			delete_option( self::PENDING_OPTION );
+			delete_option( $option );
 			return $out;
 		}
 
@@ -550,7 +701,7 @@ class TFWP_Stats {
 		}
 
 		if ( empty( $items ) ) {
-			self::release( $ids );
+			self::release( $ids, $table, $option );
 			return $out;
 		}
 
@@ -580,7 +731,7 @@ class TFWP_Stats {
 
 			if ( in_array( $status, array( 400, 413, 422 ), true ) ) {
 				// Refused for what was in it. Sending the same again changes nothing.
-				self::release( $ids );
+				self::release( $ids, $table, $option );
 			}
 
 			$out['error'] = $response->get_error_message();
@@ -593,7 +744,7 @@ class TFWP_Stats {
 			return $out;
 		}
 
-		self::release( $ids );
+		self::release( $ids, $table, $option );
 		$out['sent'] = count( $items );
 
 		return $out;
@@ -602,10 +753,10 @@ class TFWP_Stats {
 	/**
 	 * The id of a batch that was sent and never acknowledged, or ''.
 	 */
-	private static function pending_batch_id() {
+	private static function pending_batch_id( $option, $table ) {
 		global $wpdb;
 
-		$pending = get_option( self::PENDING_OPTION, null );
+		$pending = get_option( $option, null );
 		if ( ! is_array( $pending ) || empty( $pending['id'] ) ) {
 			return '';
 		}
@@ -613,10 +764,9 @@ class TFWP_Stats {
 		// The server remembers a batch id for two days. Past one day the claimed
 		// counts go back with the rest and travel under a new id.
 		if ( empty( $pending['created'] ) || ( time() - (int) $pending['created'] ) > DAY_IN_SECONDS ) {
-			$table = TFWP_Install::table( 'block_ips' );
 			// phpcs:ignore WordPress.DB.DirectDatabaseQuery, WordPress.DB.PreparedSQL
 			$wpdb->query( "UPDATE {$table} SET pending_hits = pending_hits + sending_hits, sending_hits = 0 WHERE sending_hits > 0" );
-			delete_option( self::PENDING_OPTION );
+			delete_option( $option );
 			return '';
 		}
 
@@ -628,17 +778,16 @@ class TFWP_Stats {
 	 *
 	 * @param int[] $ids
 	 */
-	private static function release( array $ids ) {
+	private static function release( array $ids, $table, $option ) {
 		global $wpdb;
 
-		delete_option( self::PENDING_OPTION );
+		delete_option( $option );
 
 		$ids = array_values( array_filter( array_map( 'absint', $ids ) ) );
 		if ( empty( $ids ) ) {
 			return;
 		}
 
-		$table        = TFWP_Install::table( 'block_ips' );
 		$placeholders = implode( ',', array_fill( 0, count( $ids ), '%d' ) );
 
 		// phpcs:disable WordPress.DB.PreparedSQLPlaceholders.UnfinishedPrepare -- table name from $wpdb->prefix and a generated list of %d placeholders; every value is prepared.
@@ -654,6 +803,8 @@ class TFWP_Stats {
 
 	/**
 	 * Drop every count waiting to be sent. The totals shown on the site stay.
+	 *
+	 * @return bool False when the database refused.
 	 */
 	public static function forget_pending() {
 		global $wpdb;
@@ -662,13 +813,36 @@ class TFWP_Stats {
 
 		$table = TFWP_Install::table( 'block_ips' );
 		if ( '' === $table ) {
-			return;
+			return true;
 		}
 
 		$suppress = $wpdb->suppress_errors( true );
 		// phpcs:ignore WordPress.DB.DirectDatabaseQuery, WordPress.DB.PreparedSQL
-		$wpdb->query( "UPDATE {$table} SET pending_hits = 0, sending_hits = 0 WHERE pending_hits > 0 OR sending_hits > 0" );
+		$done = $wpdb->query( "UPDATE {$table} SET pending_hits = 0, sending_hits = 0 WHERE pending_hits > 0 OR sending_hits > 0" );
 		$wpdb->suppress_errors( $suppress );
+
+		return self::forget_watch_pending() && false !== $done;
+	}
+
+	/**
+	 * Drop the watched requests waiting to be sent.
+	 *
+	 * @return bool False when the database refused.
+	 */
+	public static function forget_watch_pending() {
+		global $wpdb;
+
+		delete_option( self::WATCH_PENDING_OPTION );
+
+		$table    = TFWP_Install::table( 'watch_ips' );
+		$suppress = $wpdb->suppress_errors( true );
+		// phpcs:ignore WordPress.DB.DirectDatabaseQuery, WordPress.DB.PreparedSQL
+		$done = $wpdb->query( "UPDATE {$table} SET pending_hits = 0, sending_hits = 0 WHERE pending_hits > 0 OR sending_hits > 0" );
+		$wpdb->suppress_errors( $suppress );
+
+		// A site updated in place has no such table until it is first needed, and
+		// then nothing is waiting in it.
+		return false !== $done || ! ( method_exists( 'TFWP_Install', 'table_exists' ) && TFWP_Install::table_exists( 'watch_ips' ) );
 	}
 
 	private static function new_batch_id() {
@@ -723,16 +897,48 @@ class TFWP_Stats {
 		if ( '' !== $ips ) {
 			$keep = max( 1, (int) apply_filters( 'tfwp_block_ips_days', self::IPS_KEPT ) );
 			// Anything still waiting to be sent is kept whatever its age.
-			// phpcs:ignore WordPress.DB.DirectDatabaseQuery
-			$removed += (int) $wpdb->query(
-				$wpdb->prepare(
-					"DELETE FROM {$ips} WHERE last_seen < %d AND pending_hits = 0 AND sending_hits = 0 LIMIT 20000", // phpcs:ignore WordPress.DB.PreparedSQL
-					time() - $keep * DAY_IN_SECONDS
-				)
-			);
+			$removed += self::prune_addresses( $ips, time() - $keep * DAY_IN_SECONDS );
+			if ( method_exists( 'TFWP_Install', 'table_exists' ) && TFWP_Install::table_exists( 'watch_ips' ) ) {
+				$removed += self::prune_addresses( TFWP_Install::table( 'watch_ips' ), time() - $keep * DAY_IN_SECONDS );
+			}
 		}
 
 		$wpdb->suppress_errors( $suppress );
+
+		return $removed;
+	}
+
+	/**
+	 * Delete old addresses in batches until none are left or time runs out. A
+	 * run that stops early says so, and the clean-up is run again.
+	 *
+	 * @param string $table
+	 * @param int    $cutoff
+	 * @return int Rows removed.
+	 */
+	private static function prune_addresses( $table, $cutoff ) {
+		global $wpdb;
+
+		$removed = 0;
+		$until   = microtime( true ) + (float) apply_filters( 'tfwp_block_ips_prune_seconds', self::PRUNE_SECONDS );
+
+		do {
+			// phpcs:ignore WordPress.DB.DirectDatabaseQuery
+			$deleted = $wpdb->query(
+				$wpdb->prepare(
+					"DELETE FROM {$table} WHERE last_seen < %d AND pending_hits = 0 AND sending_hits = 0 LIMIT %d", // phpcs:ignore WordPress.DB.PreparedSQL
+					$cutoff,
+					self::PRUNE_BATCH
+				)
+			);
+
+			$removed += (int) $deleted;
+			$finished = false !== $deleted && (int) $deleted < self::PRUNE_BATCH;
+		} while ( ! $finished && false !== $deleted && microtime( true ) < $until );
+
+		if ( ! $finished && class_exists( 'TFWP_Jail_Manager' ) ) {
+			TFWP_Jail_Manager::mark_unfinished();
+		}
 
 		return $removed;
 	}

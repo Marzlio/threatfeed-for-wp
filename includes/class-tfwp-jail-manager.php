@@ -16,6 +16,12 @@ class TFWP_Jail_Manager {
 
 	const CLEANUP_HOOK = 'tfwp_cleanup';
 
+	/** Arguments of the one-off event that resumes an unfinished clean-up. */
+	const RESUME_ARGS = array( 'resume' );
+
+	/** Seconds after a clean-up starts before it is tried again, if unfinished. */
+	const RESUME_DELAY = 900;
+
 	/** How long an expired ban is kept. */
 	const BAN_RETENTION = 604800; // 7 days
 
@@ -35,9 +41,6 @@ class TFWP_Jail_Manager {
 	 */
 	const STRIKE_MEMORY = 2592000; // 30 days
 
-	/** How long a hit that never led to a ban is kept. */
-	const EVENT_RETENTION = 604800; // 7 days
-
 	/** Rows removed per DELETE, so cleanup never holds a long lock. */
 	const PRUNE_CHUNK = 2000;
 
@@ -46,6 +49,9 @@ class TFWP_Jail_Manager {
 
 	/** @var bool */
 	private static $booted = false;
+
+	/** @var bool Set by a prune that stopped before it was done. */
+	private static $unfinished = false;
 
 	/**
 	 * Attach every enabled jail's hooks and the cleanup schedule.
@@ -59,7 +65,10 @@ class TFWP_Jail_Manager {
 		// Pruning stays attached even when the plugin is switched off, so a site
 		// that was left disabled does not come back to two tables nobody has
 		// tidied for a year.
+		// Begin before every prune on the hook and finish after all of them.
+		add_action( self::CLEANUP_HOOK, array( __CLASS__, 'begin_cleanup' ), 1 );
 		add_action( self::CLEANUP_HOOK, array( __CLASS__, 'cleanup' ) );
+		add_action( self::CLEANUP_HOOK, array( __CLASS__, 'finish_cleanup' ), 1000 );
 
 		// The kill switch has to stop detection as well as blocking. Recording hits
 		// while disabled would build up a backlog that banned half the internet the
@@ -348,9 +357,12 @@ class TFWP_Jail_Manager {
 			array(
 				'ip'      => $ip,
 				'jail'    => $jail,
-				'reason'  => $reason,
+				// A jail's ban is automatic, whoever happens to be signed in.
+				'reason'  => TFWP_Failsafe::attributed( $reason, self::MANUAL_JAIL === $jail ? TFWP_Failsafe::actor() : 'system' ),
 				'ttl'     => $ttl,
 				'strikes' => $strikes,
+				// Not the path of the request that tripped the jail.
+				'uri'     => '',
 			)
 		);
 
@@ -404,7 +416,13 @@ class TFWP_Jail_Manager {
 			delete_transient( 'tfwp_trip_' . md5( $name . '|' . $ip ) );
 		}
 
-		TFWP_Failsafe::log( 'unban', array( 'ip' => $ip ) );
+		TFWP_Failsafe::log(
+			'unban',
+			array(
+				'ip'     => $ip,
+				'reason' => TFWP_Failsafe::attributed( 'Unbanned', TFWP_Failsafe::actor() ),
+			)
+		);
 
 		return (bool) $deleted;
 	}
@@ -692,6 +710,35 @@ class TFWP_Jail_Manager {
 	/* --------------------------------------------------------------- cleanup */
 
 	/**
+	 * Arrange to run again before pruning starts: a run that dies half way
+	 * never gets to say so.
+	 */
+	public static function begin_cleanup() {
+		self::$unfinished = false;
+		if ( ! wp_next_scheduled( self::CLEANUP_HOOK, self::RESUME_ARGS ) ) {
+			wp_schedule_single_event( time() + self::RESUME_DELAY, self::CLEANUP_HOOK, self::RESUME_ARGS );
+		}
+	}
+
+	/**
+	 * A prune calls this when it leaves rows behind.
+	 */
+	public static function mark_unfinished() {
+		self::$unfinished = true;
+	}
+
+	/**
+	 * Only when every prune finished: note the time and drop the retry.
+	 */
+	public static function finish_cleanup() {
+		if ( self::$unfinished ) {
+			return;
+		}
+		update_option( 'tfwp_cleanup_at', time(), false );
+		wp_clear_scheduled_hook( self::CLEANUP_HOOK, self::RESUME_ARGS );
+	}
+
+	/**
 	 * Prune lapsed bans and stale hits. Runs on the tfwp_cleanup cron hook.
 	 *
 	 * Bans are given a week's grace after they lapse rather than being deleted the
@@ -711,8 +758,6 @@ class TFWP_Jail_Manager {
 		$bans   = self::prune( 'bans', 'expires_at', $now - max( 3600, $ban_retention ) );
 		$events = self::prune( 'events', 'created_at', $now - max( 3600, $event_keep ) );
 
-		update_option( 'tfwp_cleanup_at', $now, false );
-
 		return array(
 			'bans'   => $bans,
 			'events' => $events,
@@ -728,8 +773,9 @@ class TFWP_Jail_Manager {
 	private static function prune( $short, $column, $cutoff ) {
 		global $wpdb;
 
-		$table   = self::table( $short );
-		$removed = 0;
+		$table    = self::table( $short );
+		$removed  = 0;
+		$finished = false;
 
 		for ( $i = 0; $i < 20; $i++ ) {
 			// phpcs:ignore WordPress.DB.DirectDatabaseQuery -- custom table.
@@ -742,14 +788,19 @@ class TFWP_Jail_Manager {
 				)
 			);
 
-			if ( ! $deleted ) {
+			if ( false === $deleted ) {
 				break;
 			}
 
 			$removed += (int) $deleted;
 			if ( (int) $deleted < self::PRUNE_CHUNK ) {
+				$finished = true;
 				break;
 			}
+		}
+
+		if ( ! $finished ) {
+			self::mark_unfinished();
 		}
 
 		return $removed;

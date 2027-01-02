@@ -26,6 +26,12 @@ Settings → Jails**, and current activity is on the **Login security** tab.
 - **Hits are weighted.** One XML-RPC multicall can carry hundreds of login
   attempts, so it is worth more than one ordinary call. The threshold is
   compared with the total weight, not the number of requests.
+- **The request that trips a jail is refused.** While the site and the jail
+  enforce, the hit that earns a ban gets the same 403 a banned address gets,
+  rather than being served first. Monitor mode refuses nothing, and neither do
+  the kill switch, the allowlist or a signed-in administrator. A hit that is
+  only counted after the response has gone out cannot be refused; the next
+  request is.
 - **Only the window counts.** Hits older than the window are ignored when
   judging, though they are kept for a few days so the admin screens can show
   them.
@@ -92,7 +98,7 @@ cannot trip it.
 
 ## When a jail is too eager
 
-1. Find the address in **Activity** and look at the path and reason.
+1. Find the address in **Activity** and look at the reason and the kind of request.
 2. If it is something you run (a monitor, a payment callback, an office
    address), add it to the allowlist.
 3. If the jail is simply too strict for this site, raise its threshold or

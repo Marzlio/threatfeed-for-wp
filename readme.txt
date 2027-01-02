@@ -3,7 +3,7 @@ Tags: security, firewall, blocklist, two-factor, login security
 Requires at least: 5.8
 Tested up to: 7.1
 Requires PHP: 7.4
-Stable tag: 0.3.2
+Stable tag: 0.3.5
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -75,11 +75,12 @@ This plugin sends data to services outside the site. The full list, with what is
 The server whose address you enter under Connection or in `TFWP_API_URL`, which you or your provider run. The plugin cannot work without it.
 
 * Blocklist download, on the sync schedule: the site's client key.
+* Watch list download, on the same schedule: the site's client key.
 * Live lookup, for a login, XML-RPC call or REST write from an unknown address: that visitor's IP address.
 * Attacker reports include the site identifier, address or prefix, category and structured detector evidence. They can be sent in monitor mode. Manual bans stay local.
-* Block counts and heartbeat, every fifteen minutes: listed address matches (including monitor mode) with their request counts, the plugin version, mode, counters and the site's hostname. On a readable Linux host the heartbeat also includes whole seconds of host uptime and the scope host. Both fields are omitted when that cannot be read. For compatibility the plugin targets at most 40 status fields and 4096 bytes of the status map. No visitor, user or page content is included.
+* Block counts and heartbeat, every fifteen minutes: listed address matches (including monitor mode, and visits from watched addresses that were not blocked) with their request counts, the plugin version, mode, counters, the site's hostname, the server's own address and proxy setup, and the protection settings (country rule and its country codes, crawler groups, request-rate limit, login challenge, release channel and auto-update). The heartbeat also carries the size of the watch list and when it was last confirmed. The plugin sends at most 42 status fields and 4096 bytes of the status map. No visitor, user or page content is included.
 * Optional health report, only after an administrator approves the displayed JSON: site identifier, plugin kind, blocklist size, sync counters and queue size. It needs a separate diagnostics key. Polling starts off.
-* Vulnerability check, daily: the names and versions of WordPress and of the installed plugins and themes that come from wordpress.org.
+* Vulnerability check, daily: the site's hostname and the names and versions of WordPress and of every installed plugin and theme, commercial and private ones included, except those that update from somewhere other than wordpress.org or that you exclude. Where WordPress already knows of an update for one of these, its display name and the new version are sent too.
 
 Terms and privacy are those of whoever operates that server.
 
@@ -111,6 +112,12 @@ Stop polling to discard pending requests. Remove the key and revoke it in the po
 Unsupported endpoints back off for a day. Existing heartbeat, protection and local downloads remain independent.
 
 == Changelog ==
+
+= 0.3.5 =
+Listed visitors from countries your server excludes from blocking are now counted and shown as "Seen from excluded countries (not blocked)". They are never blocked for being listed. It is on by default once the server offers the list, and can be switched off under Settings.
+
+= 0.3.4 =
+The blocklist sync now writes only the addresses that changed instead of replacing its whole table.
 
 = 0.3.2 =
 Sites stay on the latest full release unless pre-release is enabled. Auto-updates stay a separate switch. The heartbeat can report host uptime when `/proc/uptime` is hidden, and a failed check-in is tried once more. A changed blocklist can be fetched as a delta when the server offers one.
@@ -190,6 +197,9 @@ Download diagnostics now includes up to 32 recent feed checks and 32 report batc
 The full notes for every version are in CHANGELOG.md and under Threatfeed → Documentation → Changelog.
 
 == Upgrade Notice ==
+
+= 0.3.5 =
+Protection settings are unchanged. Update your Threatfeed server first if you run your own. If you use the optional must-use loader, copy `mu-plugin/tfwp-loader.php` again. If your crontab runs the plugin commands one by one, add the new blocked-request sightings command (see CHANGELOG.md).
 
 = 0.3.2 =
 Release channel stays on the latest full release unless you opt in to pre-release. Auto-updates are unchanged. Nothing else needs doing after updating.

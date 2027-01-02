@@ -253,7 +253,7 @@ if ( function_exists( 'sodium_crypto_sign_keypair' ) ) {
 	echo "SKIP  signature checks: no sodium\n";
 }
 unlink( $zip );
-check( 'a download that is not ours is left to WordPress', false === TFWP_Updater::verified_download( false, 'https://downloads.wordpress.org/plugin/x.zip', null, array( 'plugin' => $file ) ) );
+check( 'another plugin is left to WordPress', false === TFWP_Updater::verified_download( false, 'https://downloads.wordpress.org/plugin/x.zip', null, array( 'plugin' => 'other/other.php' ) ) );
 check( 'and so is another plugin from our releases', false === TFWP_Updater::verified_download( false, 'https://github.com/Marzlio/threatfeed-for-wp/releases/download/v9/threatfeed-wp.zip', null, array( 'plugin' => 'other/other.php' ) ) );
 
 echo "== release channel ==\n";

@@ -6,14 +6,18 @@
  * from disk a line at a time and inserted in batches. Reading it into a string
  * would cost more memory than most shared hosts give a whole request.
  *
- * The import writes to a staging table and swaps it in with one rename, so a
- * download that dies halfway through leaves the previous blocklist intact and
- * enforcement never sees a half-empty table.
+ * A list already in place is changed only where the new one differs, in one
+ * transaction. A first import, or one that changes too much for that, writes a
+ * staging table and swaps it in with one rename. Either way a download that
+ * dies halfway through leaves the previous blocklist intact and enforcement
+ * never sees a half-empty table.
  */
 
 if ( ! defined( 'ABSPATH' ) ) {
 	exit;
 }
+
+require_once __DIR__ . '/class-tfwp-ranges.php';
 
 class TFWP_Sync {
 
@@ -142,7 +146,13 @@ class TFWP_Sync {
 		// Releasing before the cleanup let the next run create its staging table
 		// and then have it dropped by this run's cleanup.
 		try {
-			return self::run_locked( $force, $manual, $accept_smaller, $started, $lock );
+			$result = self::run_locked( $force, $manual, $accept_smaller, $started, $lock );
+			// After the blocklist and whatever its outcome. It keeps its own
+			// state, and nothing it does changes the result above.
+			if ( class_exists( 'TFWP_Watch' ) ) {
+				TFWP_Watch::sync( $force, $manual, $lock );
+			}
+			return $result;
 		} finally {
 			TFWP_Lock::release( 'sync', $lock );
 		}
@@ -418,7 +428,17 @@ class TFWP_Sync {
 
 		$ipv4     = 0;
 		$db_start = microtime( true );
-		if ( ! TFWP_Store::prepare_import() ) {
+
+		// A list already in use is changed where it differs, so the new one is
+		// collected on disk. Otherwise it goes to a staging table to be swapped in.
+		$ranges = null;
+		if ( method_exists( 'TFWP_Store', 'can_update_in_place' ) && TFWP_Store::can_update_in_place() ) {
+			$work = self::hash_work_dir();
+			if ( '' !== $work ) {
+				$ranges = new TFWP_Ranges( $work );
+			}
+		}
+		if ( null === $ranges && ! TFWP_Store::prepare_import() ) {
 			return new WP_Error( 'tfwp_import_table', 'The staging table could not be created.' );
 		}
 
@@ -489,7 +509,7 @@ class TFWP_Sync {
 
 			if ( count( $batch ) >= self::BATCH ) {
 				$db_start = microtime( true );
-				$inserted = TFWP_Store::insert_import_batch( $batch );
+				$inserted = $ranges ? $ranges->add( $batch ) : TFWP_Store::insert_import_batch( $batch );
 				$db_time += microtime( true ) - $db_start;
 				if ( false === $inserted ) {
 					fclose( $handle ); // phpcs:ignore WordPress.WP.AlternativeFunctions
@@ -521,7 +541,7 @@ class TFWP_Sync {
 
 		if ( ! empty( $batch ) ) {
 			$db_start = microtime( true );
-			$inserted = TFWP_Store::insert_import_batch( $batch );
+			$inserted = $ranges ? $ranges->add( $batch ) : TFWP_Store::insert_import_batch( $batch );
 			$db_time += microtime( true ) - $db_start;
 			if ( false === $inserted ) {
 				return self::insert_failed();
@@ -583,28 +603,79 @@ class TFWP_Sync {
 			}
 		}
 
-		$db_start = microtime( true );
-		$removed  = TFWP_Store::merge_import(
-			static function () use ( $lock ) {
-				return '' === $lock || TFWP_Lock::extend( 'sync', $lock, self::LOCK_TTL );
+		$db_start  = microtime( true );
+		$keepalive = static function () use ( $lock ) {
+			return '' === $lock || TFWP_Lock::extend( 'sync', $lock, self::LOCK_TTL );
+		};
+		if ( $ranges ) {
+			$stored = self::store_ranges( $ranges, $keepalive );
+			if ( is_wp_error( $stored ) ) {
+				return $stored;
 			}
-		);
-		if ( false === $removed ) {
-			return new WP_Error( 'tfwp_import_merge', 'Overlapping ranges in the new blocklist could not be merged, so the previous list was kept.' );
-		}
-		if ( ! TFWP_Store::swap_import() ) {
-			return new WP_Error( 'tfwp_import_swap', 'The staged blocklist could not be swapped in.' );
+		} else {
+			$removed = TFWP_Store::merge_import( $keepalive );
+			if ( false === $removed ) {
+				return new WP_Error( 'tfwp_import_merge', 'Overlapping ranges in the new blocklist could not be merged, so the previous list was kept.' );
+			}
+			if ( ! TFWP_Store::swap_import() ) {
+				return new WP_Error( 'tfwp_import_swap', 'The staged blocklist could not be swapped in.' );
+			}
+			$stored = $rows - $removed;
 		}
 		update_option( TFWP_Store::MERGED_OPTION, 1, true );
 
 		return array(
-			'rows'     => $rows - $removed,
+			'rows'     => $stored,
 			'entries'  => $rows,
 			'ipv4'     => $ipv4,
 			'db_time'  => $db_time + ( microtime( true ) - $db_start ),
 			'skipped'  => $skipped,
 			'verified' => null !== $declared,
 		);
+	}
+
+	/**
+	 * Apply a new list to the live table: only the difference where that can be
+	 * done, and otherwise through the staging table.
+	 *
+	 * @return int|WP_Error Ranges now stored.
+	 */
+	public static function store_ranges( TFWP_Ranges $ranges, callable $keepalive, $list = 'blocklist' ) {
+		$failed = new WP_Error( 'tfwp_import_swap', 'The new blocklist could not be stored, so the previous list was kept.' );
+		try {
+			if ( ! $ranges->close() ) {
+				return self::insert_failed();
+			}
+			$done = ( 'blocklist' === $list || TFWP_Store::can_update_in_place( $list ) )
+				? TFWP_Store::update_in_place( $ranges, $keepalive, $list )
+				: false;
+			if ( false !== $done ) {
+				return $done['rows'];
+			}
+			if ( ! $keepalive() || ! TFWP_Store::prepare_import( $list ) ) {
+				return $failed;
+			}
+			$rows  = 0;
+			$batch = array();
+			foreach ( $ranges->merged() as $range ) {
+				$batch[] = array( hex2bin( $range[0] ), hex2bin( $range[1] ) );
+				if ( count( $batch ) >= self::BATCH ) {
+					if ( false === TFWP_Store::insert_import_batch( $batch, $list ) || ! $keepalive() ) {
+						return self::insert_failed();
+					}
+					$rows += count( $batch );
+					$batch = array();
+				}
+			}
+			if ( false === TFWP_Store::insert_import_batch( $batch, $list ) ) {
+				return self::insert_failed();
+			}
+			$rows += count( $batch );
+			return TFWP_Store::swap_import( $list ) ? $rows : $failed;
+		} catch ( RuntimeException $e ) {
+			unset( $e );
+			return $failed;
+		}
 	}
 
 	private static function insert_failed() {
@@ -935,7 +1006,7 @@ class TFWP_Sync {
 	 *
 	 * @return string Trailing-slashed path, or ''.
 	 */
-	private static function hash_work_dir() {
+	public static function hash_work_dir() {
 		$candidates = array();
 		$temp       = function_exists( 'sys_get_temp_dir' ) ? (string) sys_get_temp_dir() : '';
 		if ( '' !== $temp && ! self::is_inside_site( $temp ) && ! self::is_inside_uploads( $temp ) ) {
@@ -1359,7 +1430,7 @@ class TFWP_Sync {
 	 * @param string $line
 	 * @return string Empty when the line carries no value.
 	 */
-	private static function parse_line( $line ) {
+	public static function parse_line( $line ) {
 		$line = trim( $line );
 		if ( '' === $line || '#' === $line[0] ) {
 			return '';
@@ -1469,10 +1540,12 @@ class TFWP_Sync {
 
 		if ( $persist ) {
 			$patch = array(
-				'last_checked' => time(),
-				'last_status'  => $status,
-				'last_error'   => ( 'error' === $status ) ? $message : '',
-				'duration'     => $duration,
+				'last_checked'    => time(),
+				'last_status'     => $status,
+				'last_error'      => ( 'error' === $status ) ? $message : '',
+				'duration'        => $duration,
+				// For the heartbeat, which sends a code and not the sentence.
+				'last_error_code' => ( 'error' !== $status ) ? '' : ( $error ? (string) $error->get_error_code() : $stage ),
 			);
 			if ( 'error' === $status ) {
 				$current                = self::state();

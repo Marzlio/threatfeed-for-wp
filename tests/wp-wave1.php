@@ -127,7 +127,7 @@ delete_option( TFWP_Store::MERGED_OPTION );
 update_option( TFWP_Store::MERGED_OPTION, 1 );
 $wpdb->last_error = '';
 TFWP_Install::maybe_upgrade();
-ok( 'version written', 6 === (int) get_option( 'tfwp_db_version' ) );
+ok( 'version written', TFWP_Install::DB_VERSION === (int) get_option( 'tfwp_db_version' ) );
 $left = '';
 foreach ( array( $events, $bans, $log ) as $t ) {
 	$left .= wp_json_encode( $wpdb->get_results( "SELECT * FROM {$t} WHERE ip_text = '9.9.9.9'", ARRAY_A ), JSON_INVALID_UTF8_SUBSTITUTE );
@@ -162,7 +162,7 @@ define( 'TFWP_TRUSTED_PROXIES', '192.0.2.0/24,2001:db8::/32' );
 TFWP_Settings::flush();
 $status = TFWP_Heartbeat::status();
 $json   = wp_json_encode( $status );
-ok( 'at most 40 fields', count( $status ) <= 40, count( $status ) . ' fields' );
+ok( 'at most 42 fields', count( $status ) <= 42, count( $status ) . ' fields' );
 ok( 'under 4096 bytes', strlen( $json ) <= 4096, strlen( $json ) . ' bytes' );
 ok( 'identity present', '203.0.113.9' === $status['server_addr'] && '' !== $status['site_hostname'] && false !== strpos( $status['proxy_ranges'], '192.0.2.0/24' ) );
 printf( "      %d fields, %d bytes\n", count( $status ), strlen( $json ) );
@@ -251,6 +251,81 @@ ok( 'overlapping entries are stored once', 2 === (int) $state['rows'] && 4 === (
 ok( 'the merged list is in use', (bool) get_option( TFWP_Store::MERGED_OPTION ) );
 ok( 'an address inside the merged range is blocked', TFWP_Store::is_blocked( '198.51.100.200' ) );
 ok( 'its neighbour outside is not', ! TFWP_Store::is_blocked( '198.51.101.2' ) );
+
+echo "== only the difference is written ==\n";
+$table = TFWP_Install::table( 'blocklist' );
+$rows_by_id = function () use ( $wpdb, $table ) {
+	$out = array();
+	foreach ( $wpdb->get_results( "SELECT id, HEX(ip_start) s, HEX(ip_end) e FROM {$table} ORDER BY ip_start" ) as $row ) {
+		$out[ $row->id ] = "$row->s-$row->e";
+	}
+	return $out;
+};
+$line = function ( $n ) {
+	return long2ip( ip2long( '20.0.0.0' ) + 10 * $n );
+};
+$sync = function ( array $lines, $smaller = false ) use ( &$feed ) {
+	$feed = implode( "\n", $lines ) . "\n";
+	delete_option( 'tfwp_sync_state' );
+	TFWP_Sync::run( true, false, $smaller );
+	return TFWP_Sync::state();
+};
+$base_feed = array_map( $line, range( 1, 30000 ) );
+$state     = $sync( $base_feed );
+ok( 'a large list is stored', 'ok' === $state['last_status'] && 30000 === (int) $state['rows'] && 30000 === TFWP_Store::table_count( 'blocklist' ), wp_json_encode( $state ) );
+ok( 'the live table can be updated in place', TFWP_Store::can_update_in_place() );
+$before = $rows_by_id();
+$next   = array_slice( $base_feed, 3 );
+$next[] = $line( 40000 );
+$next[] = $line( 40001 );
+$state  = $sync( $next );
+$after  = $rows_by_id();
+ok( 'three removed and two added', 'ok' === $state['last_status'] && 29999 === (int) $state['rows'] && 3 === count( array_diff_key( $before, $after ) ) && 2 === count( array_diff_key( $after, $before ) ), wp_json_encode( array( count( array_diff_key( $before, $after ) ), count( array_diff_key( $after, $before ) ) ) ) );
+ok( 'every other row is the same row', array_intersect_key( $before, $after ) === array_intersect_key( $after, $before ) && 29997 === count( array_intersect_key( $after, $before ) ) );
+ok( 'lookups follow', ! TFWP_Store::is_blocked( $line( 1 ) ) && TFWP_Store::is_blocked( $line( 40001 ) ) && TFWP_Store::is_blocked( $line( 500 ) ) );
+ok( 'no staging table is left', null === $wpdb->get_var( $wpdb->prepare( 'SHOW TABLES LIKE %s', $wpdb->esc_like( TFWP_Install::table( 'blocklist_import' ) ) ) ) );
+$state = $sync( array_reverse( $next ) );
+ok( 'the same list again writes nothing', $rows_by_id() === $after && 29999 === (int) $state['rows'] );
+$wider   = $next;
+$wider[] = $line( 500 ) . '/29';
+$sync( $wider );
+$changed = $rows_by_id();
+ok( 'a range that grows replaces its row only', 1 === count( array_diff_key( $after, $changed ) ) && 1 === count( array_diff_key( $changed, $after ) ) );
+
+// A write that fails part way must leave the list as it was.
+$broken = function ( $query ) use ( $table ) {
+	return 0 === strpos( $query, "INSERT INTO {$table} " ) ? 'THIS IS NOT SQL' : $query;
+};
+add_filter( 'query', $broken );
+$wpdb->suppress_errors( true );
+$manual = new TFWP_Ranges( get_temp_dir() );
+$manual->add( array( array( TFWP_IP::to_binary( '30.0.0.1' ), TFWP_IP::to_binary( '30.0.0.1' ) ) ) );
+foreach ( array_chunk( $rows_by_id(), 2000 ) as $chunk ) {
+	$manual->add(
+		array_map(
+			function ( $pair ) {
+				return array_map( 'hex2bin', explode( '-', $pair ) );
+			},
+			array_slice( $chunk, 0 )
+		)
+	);
+}
+$manual->close();
+$done = TFWP_Store::update_in_place( $manual );
+$wpdb->suppress_errors( false );
+remove_filter( 'query', $broken );
+ok( 'a failed write is rolled back', false === $done && $rows_by_id() === $changed );
+unset( $manual );
+
+$state = $sync( array_map( $line, range( 100001, 130000 ) ) );
+ok( 'a list that changed too much is swapped in whole', 'ok' === $state['last_status'] && 30000 === (int) $state['rows'] && ! array_intersect( $changed, $rows_by_id() ) && TFWP_Store::is_blocked( $line( 100001 ) ) );
+$wpdb->query( "ALTER TABLE {$table} ENGINE=MyISAM" );
+$state = $sync( array_map( $line, range( 100002, 130001 ) ) );
+ok( 'a table without transactions is swapped, not edited', 'ok' === $state['last_status'] && 30000 === TFWP_Store::table_count( 'blocklist' ) && TFWP_Store::is_blocked( $line( 130001 ) ) );
+$wpdb->query( "ALTER TABLE {$table} ENGINE=InnoDB" );
+$state = $sync( array( '198.51.100.0/24', '198.51.101.1' ), true );
+ok( 'back to a short list', 'ok' === $state['last_status'] && 2 === TFWP_Store::table_count( 'blocklist' ), wp_json_encode( array( $state, TFWP_Store::table_count( 'blocklist' ) ) ) );
+ok( 'no work file is left', array() === glob( get_temp_dir() . 'feed-ranges-*' ) && array() === glob( WP_CONTENT_DIR . '/uploads/*/feed-ranges-*' ), wp_json_encode( glob( get_temp_dir() . 'feed-ranges-*' ) ) );
 
 wp_clear_scheduled_hook( 'tfwp_sync', array( 'retry' ) );
 $fail = true;

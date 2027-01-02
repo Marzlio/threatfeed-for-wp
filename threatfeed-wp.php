@@ -3,7 +3,7 @@
  * Plugin Name: Threatfeed WP
  * Plugin URI:  https://github.com/Marzlio/threatfeed-for-wp
  * Description: Blocks traffic from addresses on your Threatfeed blocklist and reports attackers back, so a detection on one site protects the rest.
- * Version:     0.3.2
+ * Version:     0.3.5
  * Requires PHP: 7.4
  * Requires at least: 5.8
  * Author:      Security Tools
@@ -18,7 +18,7 @@ if ( ! defined( 'ABSPATH' ) ) {
 	exit;
 }
 
-define( 'TFWP_VERSION', '0.3.2' );
+define( 'TFWP_VERSION', '0.3.5' );
 define( 'TFWP_FILE', __FILE__ );
 define( 'TFWP_DIR', plugin_dir_path( __FILE__ ) );
 define( 'TFWP_URL', plugin_dir_url( __FILE__ ) );
@@ -29,6 +29,7 @@ tfwp_load_core();
 
 require_once TFWP_DIR . 'includes/class-tfwp-lock.php';
 require_once TFWP_DIR . 'includes/class-tfwp-sync.php';
+require_once TFWP_DIR . 'includes/class-tfwp-watch.php';
 require_once TFWP_DIR . 'includes/class-tfwp-lookup.php';
 require_once TFWP_DIR . 'includes/class-tfwp-reporter.php';
 require_once TFWP_DIR . 'includes/class-tfwp-heartbeat.php';
@@ -51,6 +52,7 @@ require_once TFWP_DIR . 'includes/class-tfwp-dashboard.php';
 require_once TFWP_DIR . 'includes/class-tfwp-docs.php';
 require_once TFWP_DIR . 'includes/class-tfwp-countries.php';
 require_once TFWP_DIR . 'includes/class-tfwp-help.php';
+require_once TFWP_DIR . 'includes/class-tfwp-preset.php';
 require_once TFWP_DIR . 'includes/class-tfwp-admin.php';
 require_once TFWP_DIR . 'includes/class-tfwp-wp-day-worker.php';
 add_action( 'tfwp_heartbeat', array( 'TFWP_WP_Day_Worker', 'tick' ), 30 );

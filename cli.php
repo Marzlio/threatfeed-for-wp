@@ -201,6 +201,14 @@ class TFWP_CLI {
 		foreach ( $month['by_source'] as $source => $hits ) {
 			$rows[] = $this->row( '30d_' . $source, (string) $hits );
 		}
+		// Seen from excluded countries and let through; in none of the figures above.
+		foreach ( array(
+			'watched_today' => 1,
+			'watched_7d'    => 7,
+			'watched_30d'   => 30,
+		) as $name => $days ) {
+			$rows[] = $this->row( $name, (string) TFWP_Stats::watch_totals( $days )['hits'] );
+		}
 
 		\WP_CLI\Utils\format_items( $this->format( $assoc_args ), $rows, array( 'item', 'value' ) );
 	}

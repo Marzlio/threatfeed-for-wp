@@ -34,7 +34,7 @@ review. Receiving sites decide what to enforce. Installation is in the [README](
   value of each.
 - [Running it](operations.md): heartbeat, cron, multisite, updates, the
   blocklist delta, the optional health report and the `wp tfwp` commands. The
-  heartbeat stays within 40 status fields and 4096 bytes.
+  heartbeat stays within 42 status fields and 4096 bytes.
 - [What it stores and what it sends](data-and-privacy.md): the tables and
   options the plugin keeps, and everything that leaves the site.
 - [Troubleshooting](troubleshooting.md): symptoms and what to check.

@@ -97,11 +97,9 @@ class TFWP_Jail_REST_Abuse extends TFWP_Jail {
 			$weight = max( 1, (int) $this->config( 'write_weight', 3 ) );
 		}
 
-		$this->record_hit(
-			'',
-			$weight,
-			sprintf( '%s %s code=%s', $method, substr( (string) $request->get_route(), 0, 80 ), substr( $code, 0, 40 ) )
-		);
+		// Read or write is all the trail needs: not the route, method or code.
+		$writes = in_array( $method, array( 'POST', 'PUT', 'PATCH', 'DELETE' ), true );
+		$this->record_hit( '', $weight, $writes ? 'refused=write' : 'refused=read' );
 
 		return $response;
 	}

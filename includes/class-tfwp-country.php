@@ -268,6 +268,66 @@ class TFWP_Country {
 	}
 
 	/**
+	 * Is this a comment or a contact-form post the rule has been asked to cover?
+	 *
+	 * Only with the setting on, a list in use and the login-paths scope: the
+	 * whole-site scope covers these anyway.
+	 *
+	 * @return bool
+	 */
+	public static function covers_form_request() {
+		if ( ! TFWP_Settings::get( 'country_forms', 0 ) || self::SCOPE_LOGIN !== self::scope() ) {
+			return false;
+		}
+		$list = self::active();
+		return ! empty( $list ) && self::is_form_request();
+	}
+
+	/** Fields that mark a post as a submission of a common form plugin. */
+	const FORM_FIELDS = array( '_wpcf7', 'wpforms', 'gform_submit', 'contact-form-id' );
+
+	/** admin-ajax.php actions that submit a common form plugin's form. */
+	const FORM_ACTIONS = array( 'wpforms_submit', 'nf_ajax_submit', 'fluentform_submit', 'forminator_submit_form_custom-forms', 'elementor_pro_forms_send_form', 'frm_entries_create' );
+
+	/**
+	 * A post to comments or trackbacks, or a form one of the common form plugins
+	 * would recognise as its own. Anything submitted over the REST API is a REST
+	 * write and needs no rule here.
+	 *
+	 * @return bool
+	 */
+	public static function is_form_request() {
+		// phpcs:disable WordPress.Security.NonceVerification, WordPress.Security.ValidatedSanitizedInput -- only compared with fixed names; nothing is stored.
+		if ( ! isset( $_SERVER['REQUEST_METHOD'] ) || 'POST' !== strtoupper( (string) $_SERVER['REQUEST_METHOD'] ) ) {
+			return false;
+		}
+
+		// The script PHP is running and the path asked for: either is enough.
+		$names = array();
+		foreach ( array( 'SCRIPT_FILENAME', 'REQUEST_URI' ) as $key ) {
+			if ( isset( $_SERVER[ $key ] ) ) {
+				$path    = (string) $_SERVER[ $key ];
+				$names[] = strtolower( basename( rawurldecode( substr( $path, 0, strcspn( $path, '?#' ) ) ) ) );
+			}
+		}
+
+		$found = (bool) array_intersect( array( 'wp-comments-post.php', 'wp-trackback.php' ), $names );
+
+		if ( ! $found && in_array( 'admin-ajax.php', $names, true ) ) {
+			$action = isset( $_REQUEST['action'] ) && is_string( $_REQUEST['action'] ) ? $_REQUEST['action'] : '';
+			$found  = in_array( $action, self::FORM_ACTIONS, true );
+		}
+
+		if ( ! $found ) {
+			$found = (bool) array_intersect( self::FORM_FIELDS, array_keys( $_POST ) )
+				|| ( isset( $_POST['frm_action'] ) && 'create' === $_POST['frm_action'] );
+		}
+		// phpcs:enable WordPress.Security.NonceVerification, WordPress.Security.ValidatedSanitizedInput
+
+		return (bool) apply_filters( 'tfwp_country_form_request', $found );
+	}
+
+	/**
 	 * Keep only things that look like country codes.
 	 *
 	 * @param array $codes
@@ -343,7 +403,7 @@ class TFWP_Country {
 			// nobody" is never what an empty box means.
 			return '';
 		}
-		if ( self::SCOPE_LOGIN === self::scope() && ! $high_value ) {
+		if ( self::SCOPE_LOGIN === self::scope() && ! $high_value && ! self::covers_form_request() ) {
 			return '';
 		}
 

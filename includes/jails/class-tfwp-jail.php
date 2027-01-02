@@ -159,7 +159,8 @@ abstract class TFWP_Jail {
 	 *
 	 * @param string $ip      Address, or '' for the current client.
 	 * @param int    $weight  How much this observation counts for.
-	 * @param string $context Short detail for the audit trail: a path, a username.
+	 * @param string $context Coarse description for the audit trail: a kind of
+	 *                        probe or request. Never a path, route, name or ID.
 	 *
 	 * @return bool True when this hit took the address over the threshold.
 	 */
@@ -186,11 +187,7 @@ abstract class TFWP_Jail {
 
 		// From here on the unit is the actor: the address for IPv4, the /64 for
 		// IPv6. The allowlist check above used the real address on purpose.
-		$observed = $ip;
-		$ip       = TFWP_IP::actor( $ip );
-		if ( $observed !== $ip ) {
-			$context = trim( $context . ' addr=' . $observed );
-		}
+		$ip = TFWP_IP::actor( $ip );
 
 		// Cap the weight so a bad filter or a hostile plugin cannot make one
 		// observation trip every jail on the site.
@@ -224,6 +221,7 @@ abstract class TFWP_Jail {
 					'ip'   => $ip,
 					'jail' => $this->name(),
 					'note' => 'Threshold reached by a non-public address; check TFWP_TRUSTED_PROXIES and TFWP_CLIENT_IP_HEADER.',
+					'uri'  => '',
 				)
 			);
 			return false;
@@ -255,8 +253,9 @@ abstract class TFWP_Jail {
 
 		$this->mark_tripped( $ip, $ttl );
 
+		$banned = false;
 		if ( $enforce ) {
-			TFWP_Jail_Manager::ban( $ip, $this->name(), $reason, $ttl );
+			$banned = null !== TFWP_Jail_Manager::ban( $ip, $this->name(), $reason, $ttl );
 		} else {
 			// Nothing is blocked, so the ban table stays empty: the firewall reads
 			// it directly and a row there would mean a block. The audit log is
@@ -269,6 +268,8 @@ abstract class TFWP_Jail {
 					'reason'  => $reason,
 					'ttl'     => $ttl,
 					'strikes' => $prior + 1,
+					// The log would otherwise add the path that was requested.
+					'uri'     => '',
 				)
 			);
 		}
@@ -295,6 +296,11 @@ abstract class TFWP_Jail {
 		 * @param array     $evidence
 		 */
 		do_action( 'tfwp_jail_tripped', $ip, $this, $evidence );
+
+		// Last, because refusing ends the request.
+		if ( $banned ) {
+			TFWP_Firewall::refuse_tripped( $ip );
+		}
 
 		return true;
 	}

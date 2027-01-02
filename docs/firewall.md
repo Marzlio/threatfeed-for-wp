@@ -24,6 +24,12 @@ In this order, stopping at the first that applies:
 6. **Crawler rule.** If you have ticked a group. See [Crawler rule](#crawler-rule)
    below.
 
+An address on the **watch list** (listed, but from a country your Threatfeed
+server excludes from your blocklist) skips steps 3 and 4: it is never refused
+for being listed, and if the two lists ever disagree the watch list wins. Your
+bans, the country rule, the crawler rule, the jails and the login protections
+treat it like any other visitor.
+
 The reason for a block is recorded in the activity log and counted under one of
 six headings: shared blocklist, live lookup, local ban, country rule, rate
 limit, crawler rule.
@@ -64,6 +70,22 @@ What to know before ticking a group:
   the site only, and a crawler's address is never reported as an attacker.
 
 
+## Seen from excluded countries (not blocked)
+
+If your Threatfeed server excludes countries from your blocklist, it offers
+those listed addresses as a separate watch list. The plugin downloads it after
+each blocklist sync, writing only what changed, and counts requests from it per
+address and day. Those requests are let through in monitor and enforce mode
+alike, and are in none of the blocked figures. The count is shown beside them on
+**Threatfeed → Overview**, the dashboard widget and the weekly email, and in
+`wp tfwp blocks`.
+
+A failed download keeps the previous watch list and does not touch the
+blocklist. A server without the list is asked again a day later. Switch
+watching off under Threatfeed → Settings (*Watch excluded countries*). A live
+lookup never refuses a watched address; before the first watch list arrives, or
+with watching off, the lookup's answer applies as usual.
+
 ## What was blocked
 
 Every request the firewall turns away, or in monitor mode would have, is
@@ -75,8 +97,8 @@ figures are on the WordPress dashboard. `wp tfwp blocks` prints them.
 Daily totals are kept for 400 days and per-address counts for 30.
 
 **Sent to the server.** For addresses that were blocked *because Threatfeed
-listed them*, the address and the number of requests are sent with the
-heartbeat. That tells the server its list is being hit, which nothing else can.
+listed them*, the address and the number of requests are sent every fifteen
+minutes. That tells the server its list is being hit, which nothing else can.
 These are counts, not accusations: they never add an address to a feed, never
 raise its confidence and never enter the approval queue. Bans your own jails
 made, the country rule, the crawler rule and the rate limit are not sent this way. Switch it off
@@ -138,7 +160,12 @@ What it costs: a must-use plugin cannot be deactivated from the admin screens, s
 removing it means filesystem access. The loader is written defensively for that
 reason — it assumes nothing about the plugin directory existing, the files being
 complete or the database being reachable, and swallows any error rather than
-risk a fatal on a site that cannot then be fixed from wp-admin.
+risk a fatal on a site that cannot then be fixed from wp-admin. Before loading
+anything it checks that every file it needs is there, so a half-finished update
+means the firewall is skipped rather than the site going down.
+
+The loader is not updated with the plugin. Copy it again after an update to get
+changes to it.
 
 Deactivating the plugin on the Plugins screen switches the loader off too, so
 deactivation remains a real way to rule the plugin out. (That check applies to

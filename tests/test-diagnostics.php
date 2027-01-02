@@ -129,7 +129,7 @@ check( 'the class is loaded', false !== strpos( $main, "includes/class-tfwp-diag
 check( 'the download is an admin action behind the capability and nonce check', false !== strpos( $admin, "case 'download_diagnostics':" ) && strpos( $admin, "case 'download_diagnostics':" ) > strpos( $admin, 'check_admin_referer( self::NONCE' ) );
 check( 'the Diagnostics tab has the button', false !== strpos( $admin, "self::action_button( 'download_diagnostics', 'Download diagnostics' )" ) );
 
-// The server keeps at most 40 status keys and 4096 bytes, and drops the rest without a word.
+// The server keeps at most 48 status keys and 4096 bytes, and drops the rest without a word.
 preg_match( '/public static function status\(\).*?\n\t}\n/s', $beat, $m );
 preg_match_all( "/^\t\t\t'([a-z0-9_]+)'\s+=>/m", $m[0], $keys );
 preg_match( '/public static function host_uptime_from\(.*?\n\t}\n/s', $beat, $uptime );
@@ -137,7 +137,8 @@ preg_match_all( "/^\t\t\t'([a-z0-9_]+)'\s+=>/m", $uptime[0], $extra );
 $names = array_merge( $keys[1], $extra[1] );
 check( 'the heartbeat sends the three jail counts', ! array_diff( array( 'jail_strikes_7d', 'jail_bans_7d', 'reports_queued_7d' ), $names ) );
 check( 'the heartbeat can send host uptime and its scope', ! array_diff( array( 'uptime_seconds', 'uptime_scope' ), $names ) );
-check( 'the heartbeat stays within the 40 keys the server keeps (' . count( $names ) . ')', count( $names ) > 25 && count( $names ) <= 40 );
+// One more for the settings map, which is added after these.
+check( 'the heartbeat, uptime included, stays within the 42 keys sent (' . ( count( $names ) + 1 ) . ')', count( $names ) > 25 && count( $names ) + 1 <= 42 );
 check( 'no heartbeat key is sent twice', count( $names ) === count( array_unique( $names ) ) );
 check( 'host uptime is read from /proc/uptime', false !== strpos( $beat, "'/proc/uptime'" ) );
 check( 'host uptime is not the age of the PHP request', false === strpos( $beat, 'REQUEST_TIME' ) );

@@ -32,8 +32,34 @@ Under **Threatfeed → Settings → Country rule**:
 4. **Where the country comes from.** One of three sources, described below.
 5. **Applies to.** The login paths only (logins, XML-RPC and REST writes), or
    every request.
+6. **Comments and contact forms.** Off by default. See
+   [Comments and contact forms](#comments-and-contact-forms).
 
 The current state is shown on the **Firewall** tab, under Rules.
+
+## Comments and contact forms
+
+The login-paths scope does not include a comment or a contact form, which are
+ordinary posts to the site. Tick **Comments and contact forms** to add them
+while *Applies to* stays on the login paths. Every request already includes
+them.
+
+Covered when it is a `POST` to:
+
+- `wp-comments-post.php` or `wp-trackback.php`;
+- `admin-ajax.php` with the submit action of WPForms, Ninja Forms, Fluent
+  Forms, Forminator, Elementor Pro or Formidable;
+- any page, carrying the form field of Contact Form 7, WPForms, Gravity Forms,
+  Formidable or Jetpack.
+
+A form submitted over the REST API, as Contact Form 7 normally does, is a REST
+write and is covered by the login paths already. A form plugin that is not in
+this list is not recognised; `tfwp_country_form_request` lets a site add one.
+
+With the Threatfeed server as the source, the plugin asks the server about each
+address that posts, as it does for a login. An address the server lists is then
+turned away as well, and ordinary page views are still never looked up.
+Cloudflare or your web server as the source needs no such call.
 
 ## Where the country comes from
 

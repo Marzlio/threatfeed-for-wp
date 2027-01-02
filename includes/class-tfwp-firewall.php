@@ -9,7 +9,9 @@
  *   1. kill switch          no database, no API, nothing
  *   2. allowlist            never block someone we know owns the site
  *   3. local ban table      what our own jails decided
- *   4. local blocklist      one indexed range query
+ *   4. local blocklist      one indexed range query, and one for the watch
+ *                           list when there is one: a watched address is never
+ *                           refused for being listed (4 to 6), only counted
  *   5. cached lookup        free, already answered
  *   6. live lookup          only for requests worth a round trip
  *   7. country rule         where the request comes from
@@ -74,6 +76,10 @@ class TFWP_Firewall {
 
 		$decision = self::evaluate( $ip );
 		if ( empty( $decision['block'] ) ) {
+			// Let through, so count it if the owner asked to see these.
+			if ( TFWP_Store::is_watched( $ip ) ) {
+				TFWP_Stats::record_watch( $ip );
+			}
 			return;
 		}
 
@@ -92,6 +98,7 @@ class TFWP_Firewall {
 					'ip'     => $ip,
 					'reason' => $decision['reason'],
 					'source' => $decision['source'],
+					'uri'    => self::request_kind(),
 				)
 			);
 			TFWP_Stats::record( $ip, $decision['source'], false );
@@ -99,12 +106,64 @@ class TFWP_Firewall {
 			return;
 		}
 
+		self::refuse( $ip, $decision );
+	}
+
+	/**
+	 * Refuse the request that has just earned a ban, so it is not served while
+	 * only the next one is turned away.
+	 *
+	 * The same exits as run(): the kill switch, the command line, cron, the
+	 * installer, the allowlist and signed-in administrators. Only a jail that
+	 * enforces writes a ban, so nothing reaches this in monitor mode.
+	 *
+	 * @param string $actor The actor the jail banned: an IPv4 address or an IPv6 /64.
+	 */
+	public static function refuse_tripped( $actor ) {
+		if ( TFWP_Failsafe::is_disabled()
+			|| ( defined( 'WP_CLI' ) && WP_CLI )
+			|| ( function_exists( 'wp_doing_cron' ) && wp_doing_cron() )
+			|| ( function_exists( 'wp_installing' ) && wp_installing() )
+		) {
+			return;
+		}
+
+		// A jail that counts at the end of a request has no request left to
+		// refuse: the response has been produced, and exiting here would cut off
+		// other shutdown work.
+		if ( function_exists( 'doing_action' ) && doing_action( 'shutdown' ) ) {
+			return;
+		}
+
+		// A jail can be told about an address other than the visitor's.
+		$ip = TFWP_IP::client_ip();
+		if ( '' === $ip || TFWP_IP::actor( $ip ) !== $actor || TFWP_Failsafe::is_allowlisted( $ip ) ) {
+			return;
+		}
+
+		$decision = self::ban_decision( $ip );
+		if ( empty( $decision['block'] ) ) {
+			return;
+		}
+
+		self::$decision = $decision;
+		self::refuse( $ip, $decision );
+	}
+
+	/**
+	 * Log, count and turn away.
+	 *
+	 * @param string $ip
+	 * @param array  $decision
+	 */
+	private static function refuse( $ip, array $decision ) {
 		TFWP_Failsafe::log(
 			'block',
 			array(
 				'ip'     => $ip,
 				'reason' => $decision['reason'],
 				'source' => $decision['source'],
+				'uri'    => self::request_kind(),
 			)
 		);
 
@@ -136,37 +195,30 @@ class TFWP_Firewall {
 			return $allow;
 		}
 
-		$ban = TFWP_Store::local_ban( $ip );
-		if ( is_array( $ban ) ) {
-			$remaining = max( 60, (int) $ban['expires_at'] - time() );
-
-			return self::deny(
-				'local_ban',
-				sprintf(
-					'Banned locally by the %s jail%s',
-					(string) $ban['jail'],
-					empty( $ban['reason'] ) ? '' : ': ' . (string) $ban['reason']
-				),
-				$remaining,
-				(string) $ban['jail']
-			);
+		$ban = self::ban_decision( $ip );
+		if ( null !== $ban ) {
+			return $ban;
 		}
 
-		if ( TFWP_Store::is_blocked( $ip ) ) {
+		// The watch list wins over the blocklist and over lookups. Everything else
+		// treats a watched address like any other.
+		$watched = TFWP_Store::is_watched( $ip );
+
+		if ( ! $watched && TFWP_Store::is_blocked( $ip ) ) {
 			return self::deny( 'blocklist', 'On the synced Threatfeed blocklist', self::RETRY_AFTER );
 		}
 
 		if ( self::load_lookup() ) {
 			$cached = TFWP_Lookup::cached( $ip );
 
-			if ( true === $cached ) {
+			if ( true === $cached && ! $watched ) {
 				return self::deny( 'lookup_cache', 'Listed upstream (cached verdict)', self::RETRY_AFTER );
 			}
 
 			// The only network call on the request path, and only for requests
 			// where a few hundred milliseconds is worth spending. An ordinary page
 			// view never reaches this, and a cached "clean" verdict skips it too.
-			if ( null === $cached && self::is_high_value() && true === TFWP_Lookup::check( $ip ) ) {
+			if ( null === $cached && ( self::is_high_value() || self::needs_country( $ip ) ) && true === TFWP_Lookup::check( $ip ) && ! $watched ) {
 				return self::deny( 'lookup', 'Listed upstream', self::RETRY_AFTER );
 			}
 		}
@@ -189,6 +241,45 @@ class TFWP_Firewall {
 		}
 
 		return $allow;
+	}
+
+	/**
+	 * Is a lookup needed to learn the country behind a comment or form post?
+	 *
+	 * Only when the country rule covers this request and nothing but the
+	 * Threatfeed server can say where it comes from.
+	 *
+	 * @param string $ip
+	 * @return bool
+	 */
+	private static function needs_country( $ip ) {
+		return TFWP_IP::client_ip() === $ip
+			&& TFWP_Country::covers_form_request()
+			&& '' === TFWP_Country::source()['name'];
+	}
+
+	/**
+	 * The decision for an address this site has banned, or null when it has not.
+	 *
+	 * @param string $ip
+	 * @return array|null
+	 */
+	private static function ban_decision( $ip ) {
+		$ban = TFWP_Store::local_ban( $ip );
+		if ( ! is_array( $ban ) ) {
+			return null;
+		}
+
+		return self::deny(
+			'local_ban',
+			sprintf(
+				'Banned locally by the %s jail%s',
+				(string) $ban['jail'],
+				empty( $ban['reason'] ) ? '' : ': ' . (string) $ban['reason']
+			),
+			max( 60, (int) $ban['expires_at'] - time() ),
+			(string) $ban['jail']
+		);
 	}
 
 	/**
@@ -264,6 +355,28 @@ class TFWP_Firewall {
 		$path = wp_parse_url( $uri, PHP_URL_PATH );
 
 		return is_string( $path ) ? $path : '';
+	}
+
+	/**
+	 * What kind of request was refused, for the activity log. The path itself
+	 * is not kept: it can hold names, addresses and one-time keys.
+	 */
+	private static function request_kind() {
+		$path = self::request_path();
+
+		if ( self::path_is( $path, 'wp-login.php' ) ) {
+			return 'sign-in page';
+		}
+		if ( self::path_is( $path, 'xmlrpc.php' ) ) {
+			return 'XML-RPC';
+		}
+		if ( self::path_is( $path, 'wp-comments-post.php' ) ) {
+			return 'comment form';
+		}
+		if ( self::is_rest_path( $path ) ) {
+			return 'REST API';
+		}
+		return false !== strpos( $path, '/wp-admin/' ) ? 'admin area' : 'other page';
 	}
 
 	private static function path_is( $path, $file ) {

@@ -57,6 +57,9 @@ function absint( $number ) {
 function wp_json_encode( $value ) {
 	return json_encode( $value );
 }
+function wp_installing() {
+	return false;
+}
 function wp_schedule_single_event() {
 	return true;
 }
@@ -124,6 +127,10 @@ class TFWP_Failsafe {
 	}
 }
 class TFWP_Install {
+	public static function table_exists( $key ) {
+		unset( $key );
+		return true;
+	}
 	public static function table( $key ) {
 		unset( $key );
 		return 'tfwp_report_queue';
@@ -218,6 +225,16 @@ class FakeWpdb {
 		);
 	}
 
+	public function suppress_errors( $on = true ) { return ! $on; }
+	public function get_var( $query ) {
+		$sql  = is_array( $query ) ? $query['sql'] : $query;
+		$rows = $this->get_results( is_array( $query ) ? $query : array( 'sql' => $query, 'args' => array() ) );
+		if ( false !== strpos( $sql, 'MIN(created_at)' ) ) {
+			return $rows ? min( array_column( $rows, 'created_at' ) ) : null;
+		}
+		return count( $rows );
+	}
+
 	public function get_results( $prepared, $mode = null ) {
 		unset( $mode );
 		$this->last_error = '';
@@ -231,7 +248,8 @@ class FakeWpdb {
 		$args = $prepared['args'];
 		$rows = $this->rows;
 		if ( false !== strpos( $sql, 'id IN' ) ) {
-			$ids  = array_map( 'intval', $args );
+			// The destination filter's three values follow the ids.
+			$ids  = array_map( 'intval', preg_grep( '/_tfwp_destination/', array_filter( $args, 'is_string' ) ) ? array_slice( $args, 0, -3 ) : $args );
 			$rows = array_values(
 				array_filter(
 					$rows,
@@ -258,6 +276,24 @@ class FakeWpdb {
 				return 0 !== $created ? $created : ( (int) $left['id'] <=> (int) $right['id'] );
 			}
 		);
+		// The destination filter: this connection's rows, plus unstamped ones when they are its own.
+		$like = array_values( preg_grep( '/_tfwp_destination/', array_filter( $args, 'is_string' ) ) );
+		if ( $like ) {
+			$legacy = (bool) $args[ array_search( $like[0], $args, true ) + 1 ];
+			$mine   = trim( $like[0], '%' );
+			$stamp  = trim( $like[1], '%' );
+			$not    = false !== strpos( $sql, 'AND NOT (' );
+			$rows   = array_values(
+				array_filter(
+					$rows,
+					static function ( $row ) use ( $mine, $stamp, $legacy, $not ) {
+						$evidence = (string) $row['evidence'];
+						$match    = false !== strpos( $evidence, $mine ) || ( $legacy && false === strpos( $evidence, $stamp ) );
+						return $match !== $not;
+					}
+				)
+			);
+		}
 		if ( false !== strpos( $sql, 'LIMIT' ) ) {
 			$limit = (int) $args[ count( $args ) - 1 ];
 			$rows  = array_slice( $rows, 0, $limit );
@@ -1046,7 +1082,10 @@ foreach ( array( false, true ) as $takeover ) {
 	$resolved = TFWP_Reporter::flush();
 	check( 'resolved partial hold clears only the hold', ! $resolved['error'] && ! TFWP_Reporter::state()['last_error'] && ! TFWP_Reporter::state()['last_success']
 		&& ! pending_option() && ! $GLOBALS['mails'] && array( 1, 4 ) === array_column( $wpdb->rows, 'attempts' ) );
-	check( 'remaining rows use a fresh request', 2 === TFWP_Reporter::flush()['sent'] && TFWP_API::$calls[0]['batch_id'] !== TFWP_API::$calls[1]['batch_id'] );
+	// The rewritten row was collected under the new key; the other one was not.
+	TFWP_API::$script = array( ack( 1, 0 ) );
+	check( 'remaining rows use a fresh request', 1 === TFWP_Reporter::flush()['sent'] && TFWP_API::$calls[0]['batch_id'] !== TFWP_API::$calls[1]['batch_id'] );
+	check( 'the row from the old key stays here', array( '203.0.113.92' ) === array_column( $wpdb->rows, 'ip_text' ) );
 }
 
 reset_lab();
@@ -1092,6 +1131,63 @@ $wpdb->interleave = array( 'DELETE target FROM', static function () use ( $wpdb 
 $late = TFWP_Reporter::flush();
 check( 'late first status INSERT cannot clear the newer outage or mail success', $late['error'] && 'new outage' === TFWP_Reporter::state()['last_error']
 	&& pending_option() && 1 === $GLOBALS['mails'] && ! TFWP_Reporter::state()['last_success'] );
+
+echo "== rows queued for one server are never sent to another ==\n";
+reset_lab();
+TFWP_Reporter::queue( '203.0.113.60', 'login_fail', 'login', array( 'jail' => 'login', 'weight' => 4 ) );
+TFWP_Settings::$recipient = 'second';
+TFWP_Reporter::queue( '203.0.113.61', 'login_fail', 'login', array( 'jail' => 'login', 'weight' => 4 ) );
+TFWP_API::$script = array( ack( 1, 0, 0 ) );
+TFWP_Reporter::flush();
+$sent = array();
+foreach ( TFWP_API::$calls as $call ) {
+	$sent = array_merge( $sent, array_column( $call['items'], 'value' ) );
+}
+check( 'only the row collected for the new connection is sent', array( '203.0.113.61' ) === $sent );
+check( 'the destination stamp stays off the wire', isset( TFWP_API::$calls[0] ) && false === strpos( json_encode( TFWP_API::$calls[0]['items'] ), '_tfwp' ) );
+check( 'the older row is kept', null !== row_by_ip( '203.0.113.60' ) );
+$held = TFWP_Reporter::held();
+check( 'and shown as held', 1 === count( $held ) && 1 === $held[0]['count'] && ! empty( $held[0]['foreign'] ) );
+check( 'it is not counted as waiting to send', 0 === TFWP_Reporter::queue_size() );
+$again = TFWP_Reporter::resolve_held( false );
+check( 'sending again is refused for another server', ! $again['ok'] && null !== row_by_ip( '203.0.113.60' ) && 1 === count( TFWP_Reporter::held() ) );
+$gone = TFWP_Reporter::resolve_held( true );
+check( 'the owner can discard it', $gone['ok'] && null === row_by_ip( '203.0.113.60' ) && array() === TFWP_Reporter::held() );
+
+reset_lab();
+TFWP_Reporter::queue( '203.0.113.62', 'login_fail', 'login', array( 'jail' => 'login', 'weight' => 4 ) );
+TFWP_Settings::$recipient = 'second';
+TFWP_Reporter::flush();
+TFWP_Settings::$recipient = 'first';
+TFWP_API::$script = array( ack( 1, 0, 0 ) );
+TFWP_Reporter::flush();
+check( 'restoring the connection sends it to the server it was for', 1 === count( TFWP_API::$calls ) && array() === $wpdb->rows );
+
+reset_lab();
+seed_row( '203.0.113.63', 'login_fail', 'login', $observation );
+TFWP_Reporter::remember_destination();
+TFWP_Settings::$recipient = 'second';
+TFWP_Reporter::remember_destination();
+TFWP_API::$script = array( ack( 1, 0, 0 ) );
+TFWP_Reporter::flush();
+check( 'a row from before the upgrade stays with the connection first seen', array() === TFWP_API::$calls && 1 === count( TFWP_Reporter::held() ) );
+
+// A batch in flight when the key changes, with an unbatched row behind it.
+reset_lab();
+TFWP_Reporter::queue( '203.0.113.64', 'login_fail', 'login', array( 'jail' => 'login', 'weight' => 4 ) );
+TFWP_Reporter::flush();
+TFWP_Reporter::queue( '203.0.113.65', 'login_fail', 'login', array( 'jail' => 'login', 'weight' => 4 ) );
+TFWP_Settings::$recipient = 'second';
+TFWP_API::$calls  = array();
+TFWP_API::$script = array( ack( 1, 0, 0 ), ack( 1, 0, 0 ) );
+TFWP_Reporter::flush();
+check( 'neither the batch nor the row behind it reaches the new server', array() === TFWP_API::$calls );
+check( 'both are listed once', 2 === array_sum( array_column( TFWP_Reporter::held(), 'count' ) ) );
+TFWP_Reporter::resolve_held( false );
+TFWP_Reporter::flush();
+check( 'send again does not move them to the new server', array() === TFWP_API::$calls && 2 === count( $wpdb->rows ) );
+TFWP_Reporter::resolve_held( true );
+check( 'discard clears both', array() === $wpdb->rows && array() === TFWP_Reporter::held() );
 
 echo ( 0 === $fail ? "All report retry checks passed\n" : "$fail report retry checks failed\n" );
 exit( 0 === $fail ? 0 : 1 );

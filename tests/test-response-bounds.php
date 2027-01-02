@@ -32,6 +32,8 @@ function home_url() { return 'https://site.invalid'; }
 function wp_parse_url( $url, $part = -1 ) { return parse_url( $url, $part ); }
 function add_query_arg( $query, $url ) { return $url . '?' . http_build_query( $query ); }
 function apply_filters( $name, $value ) { return $value; }
+function add_action() {}
+function remove_action() {}
 function wp_json_encode( $value ) { return json_encode( $value ); }
 function wp_strip_all_tags( $value ) { return strip_tags( $value ); }
 function get_transient( $key ) { return $GLOBALS['cache'][ $key ] ?? false; }

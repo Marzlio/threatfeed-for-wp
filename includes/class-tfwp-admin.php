@@ -97,6 +97,17 @@ class TFWP_Admin {
 				$screen = self::SETTINGS_SLUG;
 				break;
 
+			case 'apply_preset':
+				$preset = isset( $_POST['tfwp_preset'] ) ? sanitize_key( wp_unslash( $_POST['tfwp_preset'] ) ) : '';
+				if ( TFWP_Preset::apply( $preset ) ) {
+					TFWP_Failsafe::audit( 'settings_changed', 'Applied the sharing preset ' . $preset );
+					self::store_result( self::result( 'success', 'Preset applied.' ) );
+				} else {
+					self::store_result( self::result( 'error', 'Choose a preset first.' ) );
+				}
+				$screen = self::SETTINGS_SLUG;
+				break;
+
 			case 'save_connection':
 				self::store_result( self::handle_save_connection() );
 				$screen = self::SETTINGS_SLUG;
@@ -211,6 +222,13 @@ class TFWP_Admin {
 				$screen = self::MENU_SLUG;
 				break;
 
+			case 'discard_sightings':
+				$done = TFWP_Stats::forget_pending();
+				TFWP_Failsafe::audit( 'sightings_discarded', 'Discarded the sightings not yet sent' );
+				self::store_result( self::result( $done ? 'success' : 'error', $done ? 'The unsent sightings were discarded.' : 'The unsent sightings could not be discarded.' ) );
+				$screen = self::MENU_SLUG;
+				break;
+
 			case 'report_retry_batch':
 			case 'report_discard_batch':
 				$done = TFWP_Reporter::resolve_held( 'report_discard_batch' === $action );
@@ -305,7 +323,13 @@ class TFWP_Admin {
 			return self::result( 'error', TFWP_Settings::configuration_problem() );
 		}
 
-		$response = TFWP_API::heartbeat( class_exists( 'TFWP_Heartbeat' ) ? TFWP_Heartbeat::payload() : array() );
+		$payload  = TFWP_Heartbeat::payload();
+		$attempt  = null;
+		$response = TFWP_API::heartbeat( $payload, $attempt );
+		// The same second try the scheduled check-in makes, for an IPv6-only route.
+		if ( is_wp_error( $response ) && TFWP_Heartbeat::is_connection_failure( $response ) ) {
+			$response = TFWP_API::heartbeat( $payload, $attempt, false );
+		}
 		if ( ! is_wp_error( $response ) ) {
 			return self::result( 'success', 'Connected: the server accepted the API key. The blocklist arrives with the next scheduled sync, or use Sync now under Sync and reporting.' );
 		}
@@ -329,7 +353,7 @@ class TFWP_Admin {
 			return self::result( 'error', sprintf( 'The server answered with HTTP %d. The address reaches something, but it did not accept the check-in.', $status ) );
 		}
 
-		return self::result( 'error', 'Could not reach the server: ' . $response->get_error_message() );
+		return self::result( 'error', 'Could not reach the server. ' . TFWP_Heartbeat::failure_summary( $response ) );
 	}
 
 	/**
@@ -393,6 +417,10 @@ class TFWP_Admin {
 		TFWP_Settings::set( 'lookup_ttl_clean', self::clamp( $post, 'tfwp_lookup_ttl_clean', 7200, 60, 2592000 ) );
 		TFWP_Settings::set( 'report_enabled', empty( $post['tfwp_report_enabled'] ) ? 0 : 1 );
 		TFWP_Settings::set( 'report_blocks', empty( $post['tfwp_report_blocks'] ) ? 0 : 1 );
+		TFWP_Settings::set( 'watch_enabled', empty( $post['tfwp_watch_enabled'] ) ? 0 : 1 );
+		if ( empty( $post['tfwp_watch_enabled'] ) ) {
+			TFWP_Watch::switch_off();
+		}
 		if ( empty( $post['tfwp_report_enabled'] ) || empty( $post['tfwp_report_blocks'] ) ) {
 			// Switched off means not sent later either.
 			TFWP_Stats::forget_pending();
@@ -413,9 +441,18 @@ class TFWP_Admin {
 			// What was found for something now left out should not stay on screen.
 			TFWP_Vulnerabilities::check_soon();
 		}
+		$approval = empty( $post['tfwp_vuln_approval'] ) ? 0 : 1;
+		$approved = TFWP_Vulnerabilities::clean_slugs( isset( $post['tfwp_vuln_approved'] ) ? sanitize_textarea_field( (string) $post['tfwp_vuln_approved'] ) : '' );
+		if ( (int) TFWP_Settings::get( 'vuln_approval', 0 ) !== $approval || TFWP_Vulnerabilities::approved() !== $approved ) {
+			TFWP_Settings::set( 'vuln_approval', $approval );
+			TFWP_Settings::set( 'vuln_approved', $approved );
+			TFWP_Vulnerabilities::check_soon();
+		}
 		TFWP_Settings::set( 'login_plain_errors', empty( $post['tfwp_login_plain_errors'] ) ? 0 : 1 );
 		TFWP_Settings::set( 'login_attempts_notice', empty( $post['tfwp_login_attempts_notice'] ) ? 0 : 1 );
 		TFWP_Settings::set( 'login_challenge', empty( $post['tfwp_login_challenge'] ) ? 0 : 1 );
+		TFWP_Settings::set( 'xmlrpc_off', empty( $post['tfwp_xmlrpc_off'] ) ? 0 : 1 );
+		TFWP_Settings::set( 'close_user_enum', empty( $post['tfwp_close_user_enum'] ) ? 0 : 1 );
 		if ( ! empty( $post['tfwp_login_challenge'] ) && ! TFWP_Login::challenge_configured() ) {
 			$notices[] = self::notice( 'warning', 'The login challenge is ticked but does nothing yet: TFWP_TURNSTILE_SITE_KEY and TFWP_TURNSTILE_SECRET are not both set in wp-config.php.' );
 		}
@@ -606,6 +643,7 @@ class TFWP_Admin {
 		TFWP_Settings::set( 'country_mode', $allow_only ? TFWP_Country::MODE_ALLOW : TFWP_Country::MODE_BLOCK );
 		TFWP_Settings::set( 'country_unknown', ( $strict && ! empty( $codes ) ) ? 'block' : 'allow' );
 		TFWP_Settings::set( 'country_scope', $scope );
+		TFWP_Settings::set( 'country_forms', empty( $post['tfwp_country_forms'] ) ? 0 : 1 );
 
 		return $notices;
 	}
@@ -1074,7 +1112,9 @@ class TFWP_Admin {
 		} elseif ( $out['allowlisted'] ) {
 			$out['outcome'] = 'Allowed: the address is on the allowlist, which is checked before everything else.';
 		} elseif ( ! $out['block'] ) {
-			$out['outcome'] = 'Allowed: nothing matched.';
+			$out['outcome'] = TFWP_Store::is_watched( $ip )
+				? 'Allowed: on the watch list (an excluded country), so it is counted and not blocked for being listed.'
+				: 'Allowed: nothing matched.';
 		} elseif ( 'enforce' === $out['mode'] || ( 'local_ban' === $out['source'] && TFWP_Jail_Manager::MANUAL_JAIL === $out['jail'] ) ) {
 			$out['outcome'] = sprintf( 'Blocked (%s): %s', $out['source'], $out['reason'] );
 		} else {
@@ -1452,6 +1492,10 @@ class TFWP_Admin {
 			self::attention_line();
 		}
 
+		if ( 'login' === $tab || 'firewall' === $tab ) {
+			self::xmlrpc_finding();
+		}
+
 		switch ( $tab ) {
 			case 'firewall':
 				self::tab_firewall();
@@ -1553,7 +1597,7 @@ class TFWP_Admin {
 
 		$held = count( TFWP_Reporter::held() );
 		if ( $held > 0 ) {
-			$out[] = self::problem( 'warn', sprintf( '%d batch%s of reports %s held and will not be sent until you decide: send again or discard.', $held, 1 === $held ? '' : 'es', 1 === $held ? 'is' : 'are' ), 'server' );
+			$out[] = self::problem( 'warn', sprintf( '%d batch%s of reports %s held and will not be sent until you decide what to do with them.', $held, 1 === $held ? '' : 'es', 1 === $held ? 'is' : 'are' ), 'server' );
 		}
 
 		$report_notice = self::report_health_notice();
@@ -1598,6 +1642,8 @@ class TFWP_Admin {
 			$out[] = self::problem( 'bad', sprintf( '%d installed item%s a known vulnerability.', $findings, 1 === $findings ? ' has' : 's have' ), 'vulnerabilities' );
 		}
 
+		$out = array_merge( $out, self::overdue_problems() );
+
 		if ( TFWP_Cron::recently_rescued() ) {
 			$out[] = self::problem( 'warn', 'The site\'s scheduler is not running the plugin\'s tasks, so the plugin has been running them itself when visitors arrive. Add a real cron entry.', 'diagnostics' );
 		}
@@ -1611,6 +1657,25 @@ class TFWP_Admin {
 			$out[] = self::problem( 'info', 'Monitor mode: attacks are recognised and recorded, but nothing is turned away yet. Switch to Enforce in Settings once the activity log looks right.', 'activity' );
 		}
 
+		return $out;
+	}
+
+	/** One line for each scheduled task that is late. */
+	private static function overdue_problems() {
+		$names = array(
+			'tfwp_sync'           => 'Blocklist download',
+			'tfwp_report_flush'   => 'Report sending',
+			'tfwp_heartbeat'      => 'Heartbeat',
+			'tfwp_blocks_flush'   => 'Sighting sending',
+			'tfwp_cleanup'        => 'Daily cleanup',
+			'tfwp_export_cron'    => 'Edge export',
+			'tfwp_vuln_check'     => 'Vulnerability check',
+			'tfwp_weekly_summary' => 'Weekly summary',
+		);
+		$out   = array();
+		foreach ( TFWP_Cron::overdue() as $hook => $late ) {
+			$out[] = self::problem( 'warn', sprintf( '%s is overdue by %s.', $names[ $hook ] ?? $hook, self::duration( $late ) ), 'diagnostics' );
+		}
 		return $out;
 	}
 
@@ -1628,6 +1693,19 @@ class TFWP_Admin {
 			in_array( 'bad', wp_list_pluck( $problems, 'level' ), true ) ? 'error' : 'warning',
 			esc_html( sprintf( '%d thing%s attention.', $count, 1 === $count ? ' needs' : 's need' ) ),
 			esc_url( self::tab_url( 'overview' ) )
+		);
+	}
+
+	/**
+	 * A finding on the plugin's own screens: XML-RPC accepts logins.
+	 */
+	private static function xmlrpc_finding() {
+		if ( ! TFWP_Login::xmlrpc_open() ) {
+			return;
+		}
+		printf(
+			'<div class="notice notice-info inline"><p><strong>XML-RPC is enabled.</strong> It is a second way to try passwords on this site. If Jetpack, the mobile apps and your publishing tools do not use it, <a href="%s">turn it off in Settings</a>.</p></div>',
+			esc_url( admin_url( 'admin.php?page=' . self::SETTINGS_SLUG ) )
 		);
 	}
 
@@ -1926,7 +2004,7 @@ class TFWP_Admin {
 		$enrolled = TFWP_Login::enrolled_count();
 		$items[]  = array(
 			'title' => 'Two-factor login',
-			'pill'  => $enrolled > 0 ? self::pill( 'In use', 'on' ) : self::pill( 'Not in use' ),
+			'pill'  => self::two_factor_pill(),
 			'value' => sprintf( '%s user%s enrolled', number_format_i18n( $enrolled ), 1 === $enrolled ? '' : 's' ),
 			'note'  => 'Each user switches it on in their own profile',
 			'tab'   => 'login',
@@ -2028,7 +2106,8 @@ class TFWP_Admin {
 			} else {
 				self::list_row( 'Block list: countries turned away', esc_html( self::country_list( $blocked ) ) );
 			}
-			self::list_row( 'Applies to', esc_html( TFWP_Country::SCOPE_SITE === TFWP_Country::scope() ? 'The whole site' : 'The login paths' ) );
+			$login_paths = TFWP_Settings::get( 'country_forms', 0 ) ? 'The login paths, comments and contact forms' : 'The login paths';
+			self::list_row( 'Applies to', esc_html( TFWP_Country::SCOPE_SITE === TFWP_Country::scope() ? 'The whole site' : $login_paths ) );
 		}
 		$country_source = TFWP_Country::source();
 		$source_labels  = array(
@@ -2197,6 +2276,18 @@ class TFWP_Admin {
 
 	/* ----------------------------------------------------------------- login */
 
+	/** Green only when every administrator is enrolled and codes are asked for. */
+	private static function two_factor_pill() {
+		if ( ! TFWP_Login::two_factor_active() ) {
+			return self::pill( 'Switched off', 'bad' );
+		}
+		$admins = TFWP_Login::admin_coverage();
+		if ( $admins['total'] > 0 && $admins['enrolled'] >= $admins['total'] ) {
+			return self::pill( 'All administrators', 'on' );
+		}
+		return self::pill( sprintf( '%d of %d administrators', $admins['enrolled'], $admins['total'] ), 'warn' );
+	}
+
 	private static function tab_login() {
 		$settings_url = admin_url( 'admin.php?page=' . self::SETTINGS_SLUG );
 		$enrolled     = TFWP_Login::enrolled_count();
@@ -2212,7 +2303,7 @@ class TFWP_Admin {
 
 		self::card_open( 'Two-factor login codes' );
 		echo '<ul class="tfwp-list">';
-		self::list_row( 'Use', $enrolled > 0 ? self::pill( 'In use', 'on' ) : self::pill( 'Not in use' ) );
+		self::list_row( 'Administrators', self::two_factor_pill() );
 		self::list_row( 'Users enrolled', esc_html( sprintf( '%s of %s', number_format_i18n( $enrolled ), number_format_i18n( $total ) ) ) );
 		if ( defined( 'TFWP_DISABLE_2FA' ) && TFWP_DISABLE_2FA ) {
 			self::list_row( 'Override', self::pill( 'TFWP_DISABLE_2FA is set', 'bad' ) );
@@ -2348,6 +2439,25 @@ class TFWP_Admin {
 			echo '</tbody></table>';
 		}
 
+		$dropped = array_filter( TFWP_Vulnerabilities::dropped() );
+		if ( ! empty( $dropped ) ) {
+			$why = array(
+				'over_limit' => '%d over the limit of 300 plugins and 100 themes',
+				'bad_name'   => '%d with a folder name the check cannot use',
+				'no_version' => '%d with no version number',
+			);
+			foreach ( $dropped as $reason => $count ) {
+				$why[ $reason ] = sprintf( $why[ $reason ], $count );
+			}
+			$total = array_sum( $dropped );
+			echo '<div class="tfwp-pages"><span class="description">' . esc_html( sprintf( '%d item%s not checked: %s.', $total, 1 === $total ? ' was' : 's were', implode( ', ', array_intersect_key( $why, $dropped ) ) ) ) . '</span></div>';
+		}
+
+		$unapproved = TFWP_Vulnerabilities::unapproved();
+		if ( ! empty( $unapproved ) ) {
+			echo '<div class="tfwp-pages"><span class="description">' . esc_html( sprintf( '%d not sent and not checked because they are not on wordpress.org or approved: %s. Approve them under Settings to check them.', count( $unapproved ), implode( ', ', $unapproved ) ) ) . '</span></div>';
+		}
+
 		echo '<div class="tfwp-pages"><div class="tfwp-actions">';
 		self::action_button( 'vuln_check', 'Check now' );
 		if ( ! empty( $findings ) ) {
@@ -2359,7 +2469,7 @@ class TFWP_Admin {
 		}
 		echo '</div>';
 
-		self::card_close( 'Advisories come from the WPVulnerability database, by way of your Threatfeed server. The WordPress version, this site\'s hostname and the name and version of every installed plugin and theme are sent, commercial and private ones included, apart from those that update from somewhere other than wordpress.org and those excluded under Settings. A finding disappears as soon as the installed version changes.' );
+		self::card_close( 'Advisories come from the WPVulnerability database, by way of your Threatfeed server. The WordPress version, this site\'s hostname and the name and version of every installed plugin and theme are sent, commercial and private ones included, apart from those that update from somewhere other than wordpress.org and those excluded under Settings. With Only send approved software on, only wordpress.org and approved ones are sent. Where one of these, or WordPress itself, has an update waiting, its display name and the new version are sent too. A finding disappears as soon as the installed version changes.' );
 	}
 
 	/* --------------------------------------------------------------- activity */
@@ -2404,6 +2514,7 @@ class TFWP_Admin {
 			'report_rejected'              => 'Report refused by the server',
 			'rescue_error'                 => 'Scheduled task failed',
 			'settings_changed'             => 'Settings changed',
+			'sightings_discarded'          => 'Unsent sightings discarded',
 			'sync_accept_smaller'          => 'Smaller blocklist accepted',
 			'unban'                        => 'Unbanned',
 			'would-block'                  => 'Would have blocked',
@@ -2464,7 +2575,7 @@ class TFWP_Admin {
 			echo '<option value="' . esc_attr( $key ) . '"' . selected( $show, $key, false ) . '>' . esc_html( $label ) . '</option>';
 		}
 		echo '</select>';
-		echo '<label class="screen-reader-text" for="tfwp_log_q">Search</label><input type="search" id="tfwp_log_q" name="q" value="' . esc_attr( $query ) . '" placeholder="Address, path or reason" />';
+		echo '<label class="screen-reader-text" for="tfwp_log_q">Search</label><input type="search" id="tfwp_log_q" name="q" value="' . esc_attr( $query ) . '" placeholder="Address, request or reason" />';
 		submit_button( 'Filter', 'secondary', '', false );
 		if ( '' !== $show || '' !== $query ) {
 			echo '<a href="' . esc_url( self::tab_url( 'activity' ) ) . '">Clear</a>';
@@ -2478,7 +2589,7 @@ class TFWP_Admin {
 			self::empty_state( 'list-view', empty( $all ) ? 'Nothing recorded yet.' : 'Nothing matches that filter.' );
 		} else {
 			echo '<table class="tfwp-table"><thead>';
-			self::head_row( array( __( 'When', 'threatfeed-wp' ), __( 'Action', 'threatfeed-wp' ), __( 'Address', 'threatfeed-wp' ), __( 'Why', 'threatfeed-wp' ), __( 'Path', 'threatfeed-wp' ) ) );
+			self::head_row( array( __( 'When', 'threatfeed-wp' ), __( 'Action', 'threatfeed-wp' ), __( 'Address', 'threatfeed-wp' ), __( 'Why', 'threatfeed-wp' ), __( 'Request', 'threatfeed-wp' ) ) );
 			echo '</thead><tbody>';
 
 			foreach ( $slice as $entry ) {
@@ -2845,7 +2956,7 @@ class TFWP_Admin {
 			echo '<p><strong>Check-ins are off.</strong> They need a working connection to the Threatfeed server, and stop while the kill switch is on.</p>';
 		}
 
-		echo '<p class="description">A check-in tells the Threatfeed server this site is alive and how it is doing: the plugin version, the mode, and counts such as the size of the blocklist and the report queue. So that the server can tell which site this is and not block it, it also says the site\'s hostname, the server\'s own address and the proxy setup. On a Linux host whose uptime can be read, it sends how many whole seconds that machine has been up. Nothing about visitors, users or content is in it. It is not a report: no attacker address travels in a check-in, and blocking, syncing and reporting do not wait for it. A failed check-in is tried once more.</p>';
+		echo '<p class="description">A check-in tells the Threatfeed server this site is alive and how it is doing: the plugin version, the mode, and counts such as the size of the blocklist and the report queue. So that the server can tell which site this is and not block it, it also says the site\'s hostname, the server\'s own address and the proxy setup. It also says how protection is set: the country rule (off, block or allow, where it applies and the country codes), the crawler groups turned away, the request-rate limit, whether the login challenge is on, the release channel and whether this plugin auto-updates. On a Linux host whose uptime can be read, it sends how many whole seconds that machine has been up. Nothing about visitors, users or content is in it. It is not a report: no attacker address travels in a check-in, and blocking, syncing and reporting do not wait for it. A failed check-in is tried once more.</p>';
 
 		self::card_close();
 	}
@@ -2959,7 +3070,7 @@ class TFWP_Admin {
 			'Unchanged list is not fetched' => ( '' === (string) $state['etag'] ) ? 'not yet' : 'yes',
 			'Next scheduled'                => self::when( (int) wp_next_scheduled( 'tfwp_sync' ) ),
 			'Minimum confidence'            => (string) TFWP_Settings::min_confidence(),
-		);
+		) + self::watch_rows();
 
 		self::channel_card_open( 'sync', true );
 		self::kv_table( $rows );
@@ -3005,6 +3116,25 @@ class TFWP_Admin {
 		self::card_close();
 	}
 
+	/** What the sync screen says about the watch list. */
+	private static function watch_rows() {
+		if ( ! TFWP_Watch::enabled() ) {
+			return array( 'Watch list' => 'switched off under Settings' );
+		}
+		$state = TFWP_Watch::state();
+		if ( 'unsupported' === $state['last_status'] ) {
+			return array( 'Watch list' => 'not offered by this server; asked again daily' );
+		}
+		$rows = array(
+			'Watch list (not blocked)' => number_format_i18n( TFWP_Watch::entries() ),
+			'Watch list confirmed'     => self::when( (int) $state['synced_at'] ),
+		);
+		if ( '' !== (string) $state['last_error'] ) {
+			$rows['Watch list error'] = (string) $state['last_error'];
+		}
+		return $rows;
+	}
+
 	private static function section_reports() {
 		$state      = TFWP_Reporter::state();
 		$pending    = TFWP_Reporter::pending( 10 );
@@ -3028,6 +3158,13 @@ class TFWP_Admin {
 
 		echo '</div><div class="tfwp-card-body is-divided">';
 
+		$sightings = TFWP_Stats::pending_hits();
+		if ( $sightings > 0 ) {
+			echo '<p>' . esc_html( sprintf( 'Blocked-request sightings not yet sent: %s.', number_format_i18n( $sightings ) ) ) . '</p><div class="tfwp-actions">';
+			self::action_button( 'discard_sightings', __( 'Discard unsent sightings', 'threatfeed-wp' ), 'small', array(), __( 'Discard the sightings not yet sent? Totals on this site are kept.', 'threatfeed-wp' ) );
+			echo '</div>';
+		}
+
 		if ( '' !== (string) $state['last_error'] ) {
 			echo '<p><strong>Last error:</strong> ' . esc_html( (string) $state['last_error'] ) . '</p>';
 		}
@@ -3039,13 +3176,16 @@ class TFWP_Admin {
 				echo '<li>' . esc_html( sprintf( '%d report(s), held since %s: %s', $batch['count'], self::when( $batch['since'] ), $batch['reason'] ) ) . '</li>';
 			}
 			echo '</ul><div class="tfwp-actions">';
-			self::action_button(
-				'report_retry_batch',
-				__( 'Send again as new', 'threatfeed-wp' ),
-				'secondary',
-				array(),
-				__( 'Send the held reports again under a new batch ID? If the server already counted them, they will be counted twice.', 'threatfeed-wp' )
-			);
+			// Reports collected for another connection can only be discarded.
+			if ( count( array_column( $held, 'foreign' ) ) < count( $held ) ) {
+				self::action_button(
+					'report_retry_batch',
+					__( 'Send again as new', 'threatfeed-wp' ),
+					'secondary',
+					array(),
+					__( 'Send the held reports again under a new batch ID? If the server already counted them, they will be counted twice.', 'threatfeed-wp' )
+				);
+			}
 			self::action_button(
 				'report_discard_batch',
 				__( 'Discard', 'threatfeed-wp' ),
@@ -3239,6 +3379,8 @@ class TFWP_Admin {
 
 		self::section_connection();
 
+		TFWP_Preset::render( self::page_url( self::SETTINGS_SLUG ), self::NONCE . '_apply_preset' );
+
 		echo '<section class="tfwp-card"><div class="tfwp-card-body">';
 		echo '<p class="description">The trusted-proxy list and the kill switch live in <code>wp-config.php</code> rather than here, '
 			. 'so a database compromise cannot turn enforcement on or change whose address a visitor is taken to have. The server address and API key can be set above or in <code>wp-config.php</code>, and <code>wp-config.php</code> wins. See the <a href="' . esc_url( self::docs_url( 'configuration' ) ) . '">configuration reference</a> for the full list. '
@@ -3328,19 +3470,27 @@ class TFWP_Admin {
 		);
 		self::row_checkbox( 'Report attackers upstream', 'tfwp_report_enabled', ! empty( $settings['report_enabled'] ), 'Send detector observations for review, including in monitor mode. A report does not guarantee a shared block. Manual bans stay local.' );
 		self::row_checkbox( 'Report blocked requests', 'tfwp_report_blocks', ! empty( $settings['report_blocks'] ), 'Send counts of listed address matches, including requests allowed in monitor mode. Counts do not establish that a request was blocked. Requires attacker reporting.' );
+		self::row_checkbox( 'Watch excluded countries', 'tfwp_watch_enabled', ! empty( $settings['watch_enabled'] ), 'Count visits from listed addresses in the countries your Threatfeed server excludes from blocking. They are never blocked for being listed. The counts are sent when blocked requests are reported.' );
 
 		echo '</tbody></table>';
 
 		echo '<h2>Summary email and history</h2>';
 		echo '<table class="form-table" role="presentation"><tbody>';
 		self::row_checkbox( 'Weekly summary email', 'tfwp_summary_email', ! empty( $settings['summary_email'] ), 'Once a week: how many requests were blocked, from how many addresses, and anything that needs attention.' );
-		self::row_checkbox( 'Check for known vulnerabilities', 'tfwp_vuln_check', ! empty( $settings['vuln_check'] ), 'Once a day, ask Threatfeed whether the installed WordPress version, plugins or themes have a published vulnerability. Sends this site\'s hostname and the name and version of every installed plugin and theme, commercial and private ones included, apart from those that update from somewhere other than wordpress.org and those listed below.' );
+		self::row_checkbox( 'Check for known vulnerabilities', 'tfwp_vuln_check', ! empty( $settings['vuln_check'] ), 'Once a day, ask Threatfeed whether the installed WordPress version, plugins or themes have a published vulnerability. Sends this site\'s hostname and the name and version of every installed plugin and theme, commercial and private ones included, apart from those that update from somewhere other than wordpress.org and those listed below. Where one of them has an update waiting, its display name and the new version go too.' );
 		echo '<tr><th scope="row"><label for="tfwp_vuln_exclude">Leave out of the check</label>' . TFWP_Help::button( 'tfwp_vuln_exclude' ) . '</th><td>'; // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped -- button() escapes.
 		printf(
 			'<textarea id="tfwp_vuln_exclude" name="tfwp_vuln_exclude" rows="3" class="large-text code">%s</textarea>',
 			esc_textarea( implode( "\n", TFWP_Vulnerabilities::excluded() ) )
 		);
 		echo '<p class="description">Folder names of plugins and themes whose names should not leave this site, one per line. Nothing is checked for them.</p></td></tr>';
+		self::row_checkbox( 'Only send approved software', 'tfwp_vuln_approval', ! empty( $settings['vuln_approval'] ), 'Send only WordPress, plugins and themes hosted on wordpress.org, and those approved below. Private and commercial ones stay on this site until approved.' );
+		echo '<tr><th scope="row"><label for="tfwp_vuln_approved">Approved for the check</label></th><td>';
+		printf(
+			'<textarea id="tfwp_vuln_approved" name="tfwp_vuln_approved" rows="3" class="large-text code">%s</textarea>',
+			esc_textarea( implode( "\n", TFWP_Vulnerabilities::approved() ) )
+		);
+		echo '<p class="description">Folder names, one per line. Only used with the box above ticked.</p></td></tr>';
 		self::row_checkbox( 'Email me about new vulnerabilities', 'tfwp_vuln_email', ! empty( $settings['vuln_email'] ), 'One email when something installed is found to have a known vulnerability. Sent to the addresses below.' );
 		self::row_text( 'Send emails to', 'tfwp_summary_recipients', (string) $settings['summary_recipients'], 'Addresses separated by commas. Empty means the site administrator address, ' . (string) get_option( 'admin_email', '' ) . '.' );
 		self::row_text(
@@ -3439,6 +3589,8 @@ class TFWP_Admin {
 				? 'Cloudflare Turnstile on the login, registration and lost-password forms. If Cloudflare cannot be reached the form still works.'
 				: 'Cloudflare Turnstile on the login, registration and lost-password forms. Needs TFWP_TURNSTILE_SITE_KEY and TFWP_TURNSTILE_SECRET in wp-config.php (free from the Cloudflare dashboard); until both are set this does nothing.'
 		);
+		self::row_checkbox( 'Turn off XML-RPC', 'tfwp_xmlrpc_off', ! empty( $settings['xmlrpc_off'] ), 'Refuse every XML-RPC method that needs a login. Jetpack, the WordPress mobile apps and some publishing tools connect this way and stop working. Pingbacks are still answered.' );
+		self::row_checkbox( 'Close username listings', 'tfwp_close_user_enum', ! empty( $settings['close_user_enum'] ), 'Answer signed-out visitors with "not found" for ?author=N and refuse them the REST users listing. A theme or block that lists authors that way stops showing them.' );
 
 		echo '</tbody></table>';
 	}
@@ -3559,6 +3711,7 @@ class TFWP_Admin {
 				? 'The country is stated on every request, so the rule can cover the whole site.'
 				: 'Without a country on every request, "Every request" still only acts on logins, XML-RPC and REST writes.'
 		);
+		self::row_checkbox( 'Comments and contact forms', 'tfwp_country_forms', TFWP_Settings::get( 'country_forms', 0 ), 'Also apply the rule to comment, trackback and contact-form posts while "Applies to" is the login paths. With the Threatfeed server as the source this asks it about the address posting.' );
 
 		echo '</tbody></table>';
 	}

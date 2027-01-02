@@ -5,10 +5,15 @@ require dirname( __DIR__ ) . '/includes/class-tfwp-reporter.php';
 require dirname( __DIR__ ) . '/includes/class-tfwp-install.php';
 function wp_installing() { return false; }
 function apply_filters( $key, $value ) { return $value; }
+function get_option( $key, $default = null ) { return $default; }
+function wp_json_encode( $value ) { return json_encode( $value ); }
+function wp_salt() { return 'salt'; }
 class TFWP_API { public static function breaker_open( $key ) { return false; } }
 class TFWP_Settings {
     public static function get( $key ) { return true; }
     public static function configured() { return true; }
+    public static function api_url() { return 'https://api.test'; }
+    public static function api_key() { return 'key'; }
 }
 class TFWP_Failsafe { public static function is_disabled() { return false; } }
 $wpdb = new class {
@@ -16,6 +21,7 @@ $wpdb = new class {
     public $exists = true;
     public function esc_like( $value ) { return addcslashes( $value, '_%' ); }
     public function prepare( $sql, $arg ) {
+        if ( is_array( $arg ) ) return $sql; // The destination filter's values.
         if ( 'wp\_tfwp\_report\_queue' !== $arg ) throw new RuntimeException( 'Unescaped probe' );
         return $sql;
     }

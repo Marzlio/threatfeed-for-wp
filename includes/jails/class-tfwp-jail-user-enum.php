@@ -71,7 +71,7 @@ class TFWP_Jail_User_Enum extends TFWP_Jail {
 			return;
 		}
 
-		$this->record_hit( '', 1, 'author=' . (int) $author );
+		$this->record_hit( '', 1, 'probe=author-archive' );
 	}
 
 	/**
@@ -103,7 +103,7 @@ class TFWP_Jail_User_Enum extends TFWP_Jail {
 			return $result;
 		}
 
-		$this->record_hit( '', 1, 'rest=' . substr( $route, 0, 100 ) );
+		$this->record_hit( '', 1, 'probe=rest-users' );
 
 		return $result;
 	}

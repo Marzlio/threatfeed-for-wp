@@ -7,7 +7,8 @@ mode (Enforcing, Monitor mode or Switched off). A green mark means something was
 checked and found healthy; a blue one only means it is switched on.
 
 - **Overview.** Whether the site is protected, anything that needs fixing, the
-  block totals and 30-day chart, the most persistent addresses, and six
+  block totals and 30-day chart, visits seen from excluded countries (once the
+  server has sent a watch list), the most persistent addresses, and six
   at-a-glance answers that link to the detail. *This site is protected* needs a
   blocklist that has entries, synced recently and matched the server's own
   count. Blocklist, reporting and check-in are three of those answers, and each
@@ -21,13 +22,16 @@ checked and found healthy; a blue one only means it is switched on.
 - **Vulnerabilities.** Findings with severity and the version that fixes each.
 - **Activity.** The decision log, with a filter, a search and paging. Clearing
   it asks first and leaves a note of who cleared it.
+  Entries for something a person changed end with who did it: "by user 3",
+  "by WP-CLI", or "by system" for an automatic ban or a scheduled task.
 - **Sync and reporting.** Five separate channels at the top: protection mode,
   blocklist sync, attacker reporting, the check-in, and the optional health
   report. One being off or failing does not stop the others. *Sync now*
   starts the sync in the background and returns at once (reload to see the
   result); *Accept smaller feed* appears when a sync was refused for being less
   than half the stored size. Reports that cannot safely be sent again are
-  listed as *held*, with buttons to send them as new or discard them. The
+  listed as *held*, with buttons to send them as new or discard them (reports
+  queued for a previous server or API key can only be discarded). The
   check-in card says when the last one reached the server.
 - **Diagnostics.** *Share a health report* shows the exact JSON and sends
   it only after approval; see
@@ -65,5 +69,5 @@ that narrows as you type a name or a code.
 
 Both screens are `manage_options` only, every write checks the capability and a
 nonce, and logged-in administrators are never blocked or jailed regardless of
-what any list says. The decision log records the path of a request, never its
-query string.
+what any list says. The decision log records the kind of a turned-away request,
+never its path or query string.

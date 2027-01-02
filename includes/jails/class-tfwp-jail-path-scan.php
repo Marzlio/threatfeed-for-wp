@@ -69,7 +69,38 @@ class TFWP_Jail_Path_Scan extends TFWP_Jail {
 			return;
 		}
 
-		$this->record_hit( '', $weight, 'path=' . substr( $path, 0, 120 ) );
+		// The kind of probe, never the path: a missing URL can carry names,
+		// tokens or anything else the visitor typed.
+		$this->record_hit( '', $weight, 'probe=' . $this->kind( $path ) );
+	}
+
+	/**
+	 * A coarse name for what a probe was after.
+	 *
+	 * @param string $path
+	 * @return string
+	 */
+	public function kind( $path ) {
+		$kinds = array(
+			'version-control' => array( '/.git/', '/.svn/', '/.hg/', '/.bzr/' ),
+			'configuration'   => array( '/wp-config', '/.env', '/.ht', '/.ssh/', '/.aws/', '/.npmrc', '/.docker', '/id_rsa', '/.bash_history', '/.vscode/', '/.idea/', '/composer.', '/package.json', '/phpinfo', '/info.php', '/server-' ),
+			'database-tool'   => array( '/adminer', '/phpmyadmin', '/mysqladmin', '/myadmin', '/pma/', '/dbadmin' ),
+			'plugin-exploit'  => array( '/wp-content/plugins/', '/vendor/phpunit/' ),
+		);
+		foreach ( $kinds as $kind => $needles ) {
+			foreach ( $needles as $needle ) {
+				if ( false !== strpos( $path, $needle ) ) {
+					return $kind;
+				}
+			}
+		}
+		if ( $this->looks_like_backup_archive( $path ) || preg_match( '/\.(sql|bak|old|orig|save|sw[po])(\.(gz|bz2))?$/', $path ) ) {
+			return 'backup-file';
+		}
+		if ( $this->ends_with( $path, '.php' ) ) {
+			return 'script';
+		}
+		return 'other';
 	}
 
 	/**

@@ -27,7 +27,7 @@ class TFWP_Install {
 	}
 
 	const DB_VERSION_OPTION = 'tfwp_db_version';
-	const DB_VERSION        = 6;
+	const DB_VERSION        = 7;
 
 	/** Set when activation could not safely allowlist the administrator. */
 	const UNSEEDED_OPTION = 'tfwp_allowlist_unseeded';
@@ -50,6 +50,7 @@ class TFWP_Install {
 		'tfwp_sync'         => 'tfwp_hourly',
 		'tfwp_report_flush' => 'tfwp_5min',
 		'tfwp_heartbeat'    => 'tfwp_15min',
+		'tfwp_blocks_flush' => 'tfwp_15min',
 		'tfwp_cleanup'      => 'tfwp_daily',
 		'tfwp_export_cron'  => 'tfwp_daily',
 	);
@@ -65,6 +66,9 @@ class TFWP_Install {
 		'block_days'       => 'tfwp_block_days',
 		'block_ips'        => 'tfwp_block_ips',
 		'rate'             => 'tfwp_rate',
+		'watchlist'        => 'tfwp_watchlist',
+		'watchlist_import' => 'tfwp_watchlist_import',
+		'watch_ips'        => 'tfwp_watch_ips',
 	);
 
 	/**
@@ -338,7 +342,7 @@ class TFWP_Install {
 		global $wpdb;
 
 		$tables = (array) $tables;
-		foreach ( array_merge( array_values( self::TABLES ), array( 'tfwp_blocklist_old', 'tfwp_wp_day' ) ) as $suffix ) {
+		foreach ( array_merge( array_values( self::TABLES ), array( 'tfwp_blocklist_old', 'tfwp_watchlist_old', 'tfwp_wp_day' ) ) as $suffix ) {
 			$tables[] = $wpdb->prefix . $suffix;
 		}
 		return $tables;
@@ -354,7 +358,7 @@ class TFWP_Install {
 	 * @return bool
 	 */
 	public static function schema_ready() {
-		foreach ( array( 'blocklist', 'events', 'bans', 'report_queue', 'log', 'block_days', 'block_ips', 'rate' ) as $short ) {
+		foreach ( array( 'blocklist', 'events', 'bans', 'report_queue', 'log', 'block_days', 'block_ips', 'rate', 'watchlist', 'watch_ips' ) as $short ) {
 			if ( ! self::table_exists( $short ) ) {
 				return false;
 			}
@@ -442,12 +446,15 @@ class TFWP_Install {
 		$block_days   = self::table( 'block_days' );
 		$block_ips    = self::table( 'block_ips' );
 		$rate         = self::table( 'rate' );
+		$watchlist    = self::table( 'watchlist' );
+		$watch_import = self::table( 'watchlist_import' );
+		$watch_ips    = self::table( 'watch_ips' );
 
 		$statements = array();
 
 		// The import table is created here as well as by the sync so its
 		// definition can never drift from the live table it gets renamed into.
-		foreach ( array( $blocklist, $import ) as $name ) {
+		foreach ( array( $blocklist, $import, $watchlist, $watch_import ) as $name ) {
 			$statements[] = "CREATE TABLE {$name} (
 				id bigint(20) unsigned NOT NULL AUTO_INCREMENT,
 				ip_start varbinary(16) NOT NULL,
@@ -554,6 +561,24 @@ class TFWP_Install {
 			hits int(10) unsigned NOT NULL DEFAULT 0,
 			PRIMARY KEY  (ip_text, bucket),
 			KEY bucket (bucket)
+		) {$charset};";
+
+		// Requests from watched addresses, one row per address and day. Kept apart
+		// from block_ips so they can never be counted as blocked.
+		$statements[] = "CREATE TABLE {$watch_ips} (
+			id bigint(20) unsigned NOT NULL AUTO_INCREMENT,
+			ip_text varchar(45) NOT NULL,
+			day int(10) unsigned NOT NULL,
+			hits int(10) unsigned NOT NULL DEFAULT 0,
+			pending_hits int(10) unsigned NOT NULL DEFAULT 0,
+			sending_hits int(10) unsigned NOT NULL DEFAULT 0,
+			first_seen int(10) unsigned NOT NULL,
+			last_seen int(10) unsigned NOT NULL,
+			PRIMARY KEY  (id),
+			UNIQUE KEY ip_day (ip_text, day),
+			KEY day (day),
+			KEY last_seen (last_seen),
+			KEY pending (pending_hits)
 		) {$charset};";
 
 		return $statements;
@@ -744,9 +769,11 @@ class TFWP_Install {
 
 		if ( self::table_exists( 'report_queue' ) ) {
 			// Anything still queued after a week has failed repeatedly; keeping it
-			// only makes every flush pay to skip it again.
-			$queue = self::table( 'report_queue' );
-			$wpdb->query( $wpdb->prepare( "DELETE FROM {$queue} WHERE created_at < %d", $now - ( 7 * DAY_IN_SECONDS ) ) ); // phpcs:ignore WordPress.DB
+			// only makes every flush pay to skip it again. The same age, and the
+			// same filter, as the reporter's own prune.
+			$max_age = (int) apply_filters( 'tfwp_report_max_age', 7 * DAY_IN_SECONDS );
+			$queue   = self::table( 'report_queue' );
+			$wpdb->query( $wpdb->prepare( "DELETE FROM {$queue} WHERE created_at < %d", $now - $max_age ) ); // phpcs:ignore WordPress.DB
 		}
 
 		if ( self::table_exists( 'rate' ) ) {

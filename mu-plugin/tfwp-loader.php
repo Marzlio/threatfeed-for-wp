@@ -2,7 +2,7 @@
 /**
  * Plugin Name: Threatfeed WP Loader
  * Description: Runs the Threatfeed firewall before regular plugins load. Copy this file into wp-content/mu-plugins/ (optional).
- * Version:     0.3.2
+ * Version:     0.3.5
  *
  * Optional. Without it the firewall runs on plugins_loaded, which is early
  * enough for almost everything. With it a blocked request is turned away before
@@ -53,14 +53,34 @@ $tfwp_locate_plugin = static function () {
 		$candidates[] = WPMU_PLUGIN_DIR . '/threatfeed-wp/';
 	}
 
+	// Everything includes/loader.php requires, and itself. A missing one is a
+	// fatal error that no try/catch can stop, on every request, from a plugin
+	// that cannot be switched off in wp-admin: a half-finished update is reason
+	// to load nothing. Keep this in step with tfwp_load_core(). Checking costs
+	// one file stat each.
+	$needed = array(
+		'loader.php',
+		'class-tfwp-firewall.php',
+		'class-tfwp-connection.php',
+		'class-tfwp-settings.php',
+		'class-tfwp-ip.php',
+		'class-tfwp-failsafe.php',
+		'class-tfwp-store.php',
+		'class-tfwp-api.php',
+		'class-tfwp-stats.php',
+		'class-tfwp-wp-day.php',
+		'class-tfwp-country.php',
+		'class-tfwp-crawlers.php',
+		'class-tfwp-install.php',
+	);
+
 	foreach ( $candidates as $candidate ) {
-		// Both files are required for a block decision. A directory containing
-		// only one of them is a half-finished update, and loading it would be
-		// worse than not loading anything.
-		if ( is_readable( $candidate . 'includes/loader.php' )
-			&& is_readable( $candidate . 'includes/class-tfwp-firewall.php' ) ) {
-			return $candidate;
+		foreach ( $needed as $file ) {
+			if ( ! is_readable( $candidate . 'includes/' . $file ) ) {
+				continue 2;
+			}
 		}
+		return $candidate;
 	}
 
 	return '';
@@ -87,6 +107,13 @@ if ( '' === $tfwp_dir ) {
  * first place, so this loader is the only thing that runs it.
  */
 if ( defined( 'WP_PLUGIN_DIR' ) && WP_PLUGIN_DIR . '/threatfeed-wp/' === $tfwp_dir && function_exists( 'get_option' ) ) {
+	// Without its main file the plugin no longer syncs or runs its jails, and
+	// enforcing what it last stored is what deactivating is meant to stop.
+	if ( ! is_readable( $tfwp_dir . 'threatfeed-wp.php' ) ) {
+		unset( $tfwp_dir );
+		return;
+	}
+
 	$tfwp_basename = 'threatfeed-wp/threatfeed-wp.php';
 	$tfwp_active   = in_array( $tfwp_basename, (array) get_option( 'active_plugins', array() ), true );
 

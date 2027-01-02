@@ -111,6 +111,15 @@ class TFWP_Help {
 				'doc'         => 'data-and-privacy',
 			),
 
+			'tfwp_watch_enabled'         => array(
+				'title'       => 'Watch excluded countries',
+				'what'        => 'Downloads the listed addresses your Threatfeed server leaves out of the blocklist because of their country, and counts their visits. They are never blocked for being listed.',
+				'recommended' => 'On',
+				'why'         => 'You see who from those countries still visits, without turning anyone away.',
+				'default'     => 'On',
+				'doc'         => 'data-and-privacy',
+			),
+
 			// Summary email and history.
 			'tfwp_summary_email'         => array(
 				'title'       => 'Weekly summary email',
@@ -122,7 +131,7 @@ class TFWP_Help {
 			),
 			'tfwp_vuln_check'            => array(
 				'title'       => 'Check for known vulnerabilities',
-				'what'        => 'Once a day, asks the server whether the installed WordPress version, plugins or themes have a published vulnerability. Sends the hostname and the name and version of each plugin and theme, commercial ones included.',
+				'what'        => 'Once a day, asks the server whether the installed WordPress version, plugins or themes have a published vulnerability. Sends the hostname and the name and version of each plugin and theme, commercial ones included, and for those with an update waiting the display name and new version.',
 				'recommended' => 'On',
 				'why'         => 'An outdated plugin is the usual way a WordPress site is broken into.',
 				'default'     => 'On',
@@ -134,6 +143,14 @@ class TFWP_Help {
 				'recommended' => 'Only ones whose names must stay here',
 				'why'         => 'A vulnerability in a plugin on this list is never reported to you.',
 				'default'     => 'None',
+				'doc'         => 'vulnerabilities',
+			),
+			'tfwp_vuln_approval'         => array(
+				'title'       => 'Only send approved software',
+				'what'        => 'Limits the vulnerability check to WordPress, plugins and themes hosted on wordpress.org and those you approve by folder name.',
+				'recommended' => 'On if the names of private software should stay here',
+				'why'         => 'What is not approved is not sent, and no vulnerability in it is reported to you.',
+				'default'     => 'Off',
 				'doc'         => 'vulnerabilities',
 			),
 			'tfwp_vuln_email'            => array(
@@ -212,6 +229,22 @@ class TFWP_Help {
 				'default'     => 'Off',
 				'doc'         => 'login-security',
 			),
+			'tfwp_xmlrpc_off'            => array(
+				'title'       => 'Turn off XML-RPC',
+				'what'        => 'Refuses every XML-RPC method that needs a login, using the WordPress xmlrpc_enabled filter. Jetpack, the WordPress mobile apps and some publishing tools then stop working; pingbacks are still answered.',
+				'recommended' => 'On, if nothing uses XML-RPC',
+				'why'         => 'Switch it on if nothing you use connects over XML-RPC: it closes a second way to guess passwords. Check Jetpack and your publishing tools first.',
+				'default'     => 'Off',
+				'doc'         => 'login-security',
+			),
+			'tfwp_close_user_enum'       => array(
+				'title'       => 'Close username listings',
+				'what'        => 'Answers a signed-out request for ?author=N with "not found" and refuses signed-out visitors the REST users listing.',
+				'recommended' => 'On, if visitors need no author list',
+				'why'         => 'Switch it on if the site does not list its authors to visitors. A theme or block that reads the users listing stops showing them, and with plain permalinks the author pages stop working for signed-out visitors.',
+				'default'     => 'Off',
+				'doc'         => 'login-security',
+			),
 
 			// Country rule.
 			'tfwp_country_mode'          => array(
@@ -260,6 +293,14 @@ class TFWP_Help {
 				'recommended' => 'Logins, XML-RPC and REST writes only',
 				'why'         => 'That stops login attacks and still lets people in those countries read the site. Every request also turns away readers and customers there, and needs Cloudflare or your web server as the source.',
 				'default'     => 'Logins, XML-RPC and REST writes only',
+				'doc'         => 'country-rule',
+			),
+			'tfwp_country_forms'         => array(
+				'title'       => 'Comments and contact forms',
+				'what'        => 'While Applies to is the login paths, also applies the country rule to comment and trackback posts and to the submissions of common contact-form plugins.',
+				'recommended' => 'Off',
+				'why'         => 'Switch it on when spam or abuse through forms comes from countries you already turn away. With the Threatfeed server as the source it asks the server about each address that posts, which also blocks a listed one.',
+				'default'     => 'Off',
 				'doc'         => 'country-rule',
 			),
 

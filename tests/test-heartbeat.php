@@ -1,5 +1,5 @@
 <?php
-// Host uptime on the heartbeat, and the server's 40-key / 4096-byte status limit.
+// Host uptime on the heartbeat, and the server's 42-key / 4096-byte status limit.
 //   php tests/test-heartbeat.php
 define( 'ABSPATH', '/tmp/' );
 
@@ -110,14 +110,14 @@ for ( $i = 0; $i < TFWP_Heartbeat::STATUS_MAX_KEYS; $i++ ) {
 	$full[ 'k' . $i ] = 1;
 }
 $fitted = TFWP_Heartbeat::fit_uptime( $full, $uptime );
-check( 'forty keys leave no room for uptime', $full === $fitted );
+check( 'a full map leaves no room for uptime', $full === $fitted );
 
 $room = array();
 for ( $i = 0; $i < TFWP_Heartbeat::STATUS_MAX_KEYS - 2; $i++ ) {
 	$room[ 'k' . $i ] = 1;
 }
 $fitted = TFWP_Heartbeat::fit_uptime( $room, $uptime );
-check( 'thirty-eight keys can take both uptime fields', TFWP_Heartbeat::STATUS_MAX_KEYS === count( $fitted ) && 10 === $fitted['uptime_seconds'] && 'host' === $fitted['uptime_scope'] );
+check( 'two short of the limit takes both uptime fields', TFWP_Heartbeat::STATUS_MAX_KEYS === count( $fitted ) && 10 === $fitted['uptime_seconds'] && 'host' === $fitted['uptime_scope'] );
 
 $fat = array( 'sync_last_error' => str_repeat( '"', 5000 ) );
 $fitted = TFWP_Heartbeat::fit_uptime( $fat, $uptime );
@@ -127,7 +127,8 @@ $source = (string) file_get_contents( __DIR__ . '/../includes/class-tfwp-heartbe
 preg_match( '/public static function status\(\).*?\n\t}\n/s', $source, $status );
 preg_match_all( "/^\t\t\t'([a-z0-9_]+)'\s+=>/m", $status[0], $keys );
 $names = array_values( array_unique( array_merge( $keys[1], array( 'uptime_seconds', 'uptime_scope' ) ) ) );
-check( 'shipped status keys stay within 40 (' . count( $names ) . ')', count( $names ) > 25 && count( $names ) <= TFWP_Heartbeat::STATUS_MAX_KEYS );
+// The settings map is added after these and takes one more.
+check( 'shipped status keys, uptime included, leave room for the settings (' . count( $names ) . ')', count( $names ) > 25 && count( $names ) < TFWP_Heartbeat::STATUS_MAX_KEYS && in_array( 'watch_entries', $names, true ) && in_array( 'watch_synced_at', $names, true ) );
 
 $worst = array();
 foreach ( $names as $name ) {
